@@ -482,15 +482,10 @@ def check(manifest: dict, cfg_dir: Path, home: Path, timeout: float) -> int:
         subject = f"provider:{name}"
         severity = "FAIL" if name in used else "WARN"
 
-        if not base:
-            r.add(severity, subject, "no baseURL")
-            continue
-
-        if ("127.0.0.1" in base or "localhost" in base) and not on_source:
-            r.add(severity, subject,
-                  f"baseURL is {base} -- on this host that points at this machine, "
-                  "not at the inference server")
-
+        # The token is verified BEFORE baseURL is required, so a provider
+        # with no endpoint still gets its credential checked. The order is
+        # load-bearing: this module's docstring promises the token check for
+        # every provider, and a `continue` above it silently made that false.
         token = None
         tok_path, tok_env = resolve_secret_ref(opts.get("apiKey") or "", home)
         if tok_path is not None:
@@ -510,6 +505,15 @@ def check(manifest: dict, cfg_dir: Path, home: Path, timeout: float) -> int:
             token = os.environ.get(tok_env)
             if not token:
                 r.add(severity, f"{subject}:token", f"${tok_env} is not set in this environment")
+
+        if not base:
+            r.add(severity, subject, "no baseURL")
+            continue
+
+        if ("127.0.0.1" in base or "localhost" in base) and not on_source:
+            r.add(severity, subject,
+                  f"baseURL is {base} -- on this host that points at this machine, "
+                  "not at the inference server")
 
         req = urllib.request.Request(f"{base}/models", method="GET")
         if token:

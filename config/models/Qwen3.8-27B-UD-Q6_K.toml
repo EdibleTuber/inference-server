@@ -306,10 +306,17 @@ repeat_penalty = 1.0
 # 18% over the same span. Re-measure with scripts/ctx-depth-bench.py rather
 # than trusting any number copied out of this comment.
 #
-# [slots.main.verified] deliberately absent: the cache type changed on
-# 2026-12-02 for the E3 trial, so the 2026-11-22 pass no longer describes this
-# configuration and /swap must refuse it unless "trial" is true.
-# scripts/onboard.py writes the new block after a successful trial -- do not
-# add one by hand. If E3 is rejected, restore this file with
-# `git checkout config/models/Qwen3.8-27B-UD-Q6_K.toml`, which brings the
-# 2026-11-22 block back with it.
+# The block below replaced the 2026-11-22 pass, which no longer described this
+# configuration once the cache type changed to q8_0 and ctx_size went to
+# 237568. scripts/onboard.py wrote it after a real trial load on 2026-12-02 --
+# never add one by hand, and delete it to force a re-verify.
+#
+# Note what the block does NOT record: the measured prefill, generation and
+# recall figures live in the comment above `flags`, and the command that
+# produces them is scripts/ctx-depth-bench.py. Do not copy numbers from
+# either place into here -- a date plus a build is all that stays true.
+
+[slots.main.verified]
+date = "2026-12-02"
+llama_cpp_build = 11136
+llama_cpp_commit = "057494f93"

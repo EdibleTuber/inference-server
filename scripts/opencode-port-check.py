@@ -97,6 +97,28 @@ def load_config(path: Path) -> dict:
         return json.loads(strip_jsonc(raw))
 
 
+def _frontmatter_key(path: Path, key: str) -> str | None:
+    """First `<key>:` inside the leading --- frontmatter block, if any."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return None
+        m = re.match(rf"\s*{re.escape(key)}:\s*(\S+)", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def frontmatter_mode(path: Path) -> str | None:
+    """An agent's declared mode: subagent, primary, or all."""
+    return _frontmatter_key(path, "mode")
+
+
 def frontmatter_model(path: Path) -> str | None:
     """First `model:` inside the leading --- frontmatter block, if any."""
     try:
@@ -180,6 +202,14 @@ def build_manifest(cfg_dir: Path, home: Path) -> dict:
             "baseURL": opts.get("baseURL"),
             "apiKey_ref": opts.get("apiKey"),
             "models": sorted((pv.get("models") or {}).keys()),
+            # Context windows describe the SERVER, which both hosts share, so
+            # unlike baseURL these must match. A laptop left at a stale value
+            # compacts early and silently -- the symptom the window was
+            # raised to remove.
+            "contexts": {
+                mid: ((m.get("limit") or {}).get("context"))
+                for mid, m in (pv.get("models") or {}).items()
+            },
         }
 
     mcp_paths = []
@@ -216,6 +246,15 @@ def build_manifest(cfg_dir: Path, home: Path) -> dict:
         "providers": providers,
         "mcp_paths": mcp_paths,
         "secrets": secrets,
+        # Routing keys. default_agent decides which seat you land in; without
+        # it opencode falls back to `build`, which is the unconfined stock
+        # agent. A port that drops this key looks healthy and puts every
+        # session back in the seat it was moved out of.
+        "config": {
+            "default_agent": cfg.get("default_agent"),
+            "small_model": cfg.get("small_model"),
+            "model": cfg.get("model"),
+        },
     }
 
 
@@ -313,6 +352,64 @@ def check(manifest: dict, cfg_dir: Path, home: Path, timeout: float) -> int:
     declared: dict[str, set[str]] = {}
     for name, pv in (cfg.get("provider") or {}).items():
         declared[name] = set((pv.get("models") or {}).keys())
+
+    def _resolves(ref: str | None) -> bool:
+        if not ref or "/" not in ref:
+            return False
+        prov, _, mid = ref.partition("/")
+        return mid in declared.get(prov, set())
+
+    # ---- routing keys: which seat a session lands in, and context windows
+    want_cfg = manifest.get("config")
+    if want_cfg is None:
+        r.add("WARN", "config-keys",
+              "manifest predates the routing-key checks; re-run `manifest` on the source")
+    else:
+        want_agent = want_cfg.get("default_agent")
+        have_agent = cfg.get("default_agent")
+        if want_agent and not have_agent:
+            r.add("FAIL", "default_agent",
+                  f"source declares {want_agent!r}; absent here, so opencode falls back "
+                  f"to the stock `build` agent and every session lands unconfined")
+        elif want_agent and have_agent != want_agent:
+            r.add("FAIL", "default_agent", f"source {want_agent!r} != here {have_agent!r}")
+        elif have_agent:
+            # Must name a local agent that can actually be a primary seat.
+            modes = {q.stem: frontmatter_mode(q) for q in agent_files(cfg_dir)}
+            mode = modes.get(have_agent)
+            if mode is None:
+                r.add("FAIL", "default_agent",
+                      f"{have_agent!r} has no agent file here; opencode silently "
+                      f"falls back to `build`")
+            elif mode not in ("primary", "all"):
+                r.add("FAIL", "default_agent",
+                      f"{have_agent!r} is mode {mode!r}; must be primary or all, "
+                      f"or opencode falls back to `build`")
+            else:
+                r.add("OK", "default_agent", f"{have_agent} (mode {mode})")
+
+        want_small = want_cfg.get("small_model")
+        have_small = cfg.get("small_model")
+        if want_small and have_small != want_small:
+            r.add("WARN", "small_model", f"source {want_small!r} != here {have_small!r}")
+        elif have_small and not _resolves(have_small):
+            r.add("FAIL", "small_model", f"{have_small!r} is not a model declared here")
+        elif have_small:
+            r.add("OK", "small_model", have_small)
+
+    for name, pv in (manifest.get("providers") or {}).items():
+        want_ctx = pv.get("contexts") or {}
+        here = ((cfg.get("provider") or {}).get(name) or {}).get("models") or {}
+        for mid, want in want_ctx.items():
+            got = ((here.get(mid) or {}).get("limit") or {}).get("context")
+            if want is None or mid not in here:
+                continue
+            if got != want:
+                r.add("FAIL", f"context:{name}/{mid}",
+                      f"source declares {want}; here {got} -- opencode compacts at "
+                      f"~75% of this value, so a stale number compacts early")
+            else:
+                r.add("OK", f"context:{name}/{mid}", str(want))
 
     local_agents = agent_files(cfg_dir)
     expected_agents = set(manifest["agents"])

@@ -29,22 +29,117 @@ home = "main"
 # loading it and reading llama-server's own accounting:
 #
 #   llama_kv_cache:        size = 2048.00 MiB ( 32768 cells, 16 layers, 4/1 seqs)
-#   llama_memory_recurrent: size =  598.50 MiB (     4 cells, 64 layers, 4 seqs)
 #
-# The recurrent state is a fixed cost that scales with sequence count, not
-# with context. Budget against the V100's 31.73 GiB:
+# CAUTION (corrected 2026-12-02): that sample was captured at ctx_size 32768
+# and FOUR sequences. It does not describe this slot, which runs
+# `--parallel 1` from the unit's ExecStart. The same capture recorded
+# `llama_memory_recurrent: size = 598.50 MiB (4 cells, 64 layers, 4 seqs)`,
+# which was then budgeted for below.
 #
-#   weights 20.5 + KV 8.0 (131072 @ 64 KiB) + recurrent + compute ~= 29.4 GiB
+# The actual value on this slot, read from a trial load at -lv 4 on
+# 2026-12-02, is:
 #
-# leaving ~2.3 GiB headroom. The model's native context is 262144, which
-# needs 16 GiB of f16 KV and does NOT fit; reaching it requires q8_0 KV
-# quantization (--cache-type-k/-v q8_0), which halves the KV term back to
-# 8 GiB and depends on flash attention. Not enabled here yet.
+#   llama_memory_recurrent: size = 299.25 MiB (1 cells, 64 layers, 1 seqs
+#       1 rs_seq), R (f32): 11.25 MiB, S (f32): 288.00 MiB
 #
-# Re-derive this from the llama_kv_cache line after any model change rather
-# than scaling the number -- `-lv 5` is required to surface that line on
-# b11136.
-ctx_size = 131072
+# (An earlier note in this file gave 149.62 MiB for this term. That was
+# exactly half the real figure and was written from recollection rather than
+# from a load log -- the sort of number that should never have been committed
+# without the line it came from. 299.25 is the measured value; it is quoted
+# above with its source so the next reader can check it.)
+#
+# The recurrent state scales with SEQUENCE COUNT, not with context, so the
+# only safe way to use it is to read it from the load log of this slot at its
+# actual --parallel value. Do not scale any of these lines.
+#
+# The model's native context is 262144, which needs 16 GiB of f16 KV and does
+# NOT fit. Reaching it requires q8_0 KV quantization (--cache-type-k/-v
+# q8_0), which halves the KV term.
+#
+# CORRECTION (2026-12-02): the previous text here said q8_0 "depends on
+# flash attention. Not enabled here yet." The second half is FALSE and was
+# the more misleading of the two -- it implies q8_0 is unavailable on this
+# slot. Flash attention IS enabled: this build is compiled with
+# GGML_CUDA_FA=ON and the load log of this slot reports
+# `resolve_fused_ops: Flash Attention enabled` on sm_70. The real constraint
+# is different and is about PREFILL, not availability: on Volta, quantized-KV
+# flash attention dispatches to the TILE/MMA_F16 kernels, which set
+# need_f16_K/need_f16_V (ggml/src/ggml-cuda/fattn.cu:722-727) and dequantize
+# the whole cache back to f16 on every call
+# (ggml/src/ggml-cuda/fattn-common.cuh:1026-1042). Generation is unaffected --
+# it takes the VEC kernel, which reads q8_0 natively. So the cost of q8_0
+# here is a prefill regression, which must be measured rather than assumed.
+# See docs/superpowers/specs/2026-12-02-context-expansion-design.md.
+#
+# Re-derive the budget from this slot's own load log after any change rather
+# than scaling these numbers. The llama_kv_cache, llama_memory_recurrent and
+# common_params_fit_impl lines are LOG_TRC, so they need `-lv 4` (trace); the
+# previous note here said `-lv 5`, which also works but is debug level and
+# floods the journal with per-node output. `scripts/vram-budget-sweep.sh`
+# projects the requirement without loading anything, but note it cannot be
+# given --spec-type, so on THIS slot its figures exclude the MTP draft and
+# therefore UNDER-state what the load needs.
+# 237568 tokens (+81% over the previous 131072), with q8_0 KV. This is the
+# practical maximum on this card: see the ceiling derivation below.
+#
+# WHY NOT 262144: it was tried on 2026-12-02 and it does NOT fit. llama.cpp
+# gave the full context but paid for it by offloading dense weights:
+#
+#   common_params_fit_impl: projected to use 31671 MiB vs. 31889 MiB free
+#   common_params_fit_impl: cannot meet free memory target of 1024 MiB,
+#                           need to reduce device memory by 806 MiB
+#   load_tensors: offloaded 63/66 layers to GPU
+#   load_tensors:   CPU_Mapped model buffer size =  1863.12 MiB
+#
+# Note what that failure looks like from outside: /swap returned "ok",
+# /status reported healthy, and the slot answered every request. Only the
+# load log showed the 1.86 GiB of weights sitting in host RAM. Measured cost
+# of that state, acceptance-normalised against the f16 baseline: per-token
+# cost +83% at depth 1024 and +82% at 32768, and prefill down 12-18%. The
+# context size is NOT reduced in this situation, because auto-fit's step 2
+# is gated on `n_ctx_auto` (= cparams->n_ctx == 0, common/fit.cpp:198) and
+# this profile sets ctx_size explicitly, so llama.cpp skips straight to
+# step 3's layer offload (common/fit.cpp:488).
+#
+# HOW 229376 WAS CHOSEN -- a validated predictor, not arithmetic by hand:
+#
+#   projection(c) = sweep_total(c) + draft_KV(c) + draft_overhead(c)
+#
+# where sweep_total comes from scripts/vram-budget-sweep.sh, draft_KV is
+# c x 4 KiB (one nextn layer, always f16), and draft_overhead is ~681 MiB at
+# 131072 rising ~0.001 MiB/token. It reproduces both measured loads exactly:
+#
+#   c        sweep   draft  ovh   projection  free (31889 - proj)
+#   131072   24846    512   681      26039     5850   (measured 5849)
+#   262144   29838   1024   809      31671      218   (measured  218)
+#
+# Free memory is measured against 31889 MiB, NOT the card's 32768 -- there is
+# ~879 MiB of driver/baseline overhead on this card that never shows up in a
+# total-memory calculation. Using 32768 is what made an earlier estimate of
+# this ceiling 650 MiB too optimistic.
+#
+# Predicted here: 28902 + 928 + 785 = 30615, leaving 1274 MiB, i.e. 250 MiB
+# above llama.cpp's 1024 MiB --fit-target. Solving free = 1024 puts the hard
+# ceiling at ~243386 tokens, so this value sits ~5800 tokens under it and is
+# the largest round value that keeps the target intact. 241664 was considered
+# and rejected: it leaves only ~74 MiB above the target.
+#
+# On the trustworthiness of that prediction: the two anchor rows above are
+# reproduced exactly, but that is a two-parameter fit to two points and so
+# proves nothing on its own. What makes the interpolation sound is that the
+# large terms are not fitted -- sweep_total comes from llama.cpp itself and
+# draft_KV is exactly c x 4 KiB. Only draft_overhead is fitted, it is ~780 MiB,
+# and it moves just 128 MiB across the whole 131072-262144 range. For this
+# prediction to be wrong by the 250 MiB of margin, that term would have to be
+# wildly non-linear.
+#
+# The fallback if it offloads anyway is 229376, which leaves ~1626 MiB.
+#
+# VERIFY AT EVERY CHANGE, because the failure is silent: the load log must say
+# `will leave N >= 1024 ... no changes needed` and must NOT contain
+# `cannot meet free memory target`, `CPU_Mapped model buffer`, or
+# `offloaded N/66` with N < 66.
+ctx_size = 237568
 
 # Number of model layers to offload to GPU. -1 = all; the V100 has 32494
 # MiB and the weights are ~20.5 GiB, so all layers fit.
@@ -55,11 +150,28 @@ n_gpu_layers = -1
 # --jinja: enable Jinja2 chat-template parsing. Required for tool calling;
 #   without it the model's tool-calling template never applies.
 #
-# --ctx-checkpoints 4: cap GPU-side context-checkpoint accumulation. The
-#   default of 32 is too high for this card and grows unbounded
-#   (ggml-org/llama.cpp#23181), and --cache-ram 0 in the unit's ExecStart
-#   does NOT disable checkpoint creation -- unbounded growth can OOM the
-#   V100's VRAM.
+# --ctx-checkpoints 4: cap context-checkpoint accumulation. The default of
+#   32 is too high here and grows unbounded (ggml-org/llama.cpp#23181), and
+#   --cache-ram 0 in the unit's ExecStart does NOT disable checkpoint
+#   creation, so the cap is doing real work.
+#
+#   CORRECTION (2026-12-02): the previous text here said "GPU-side" and
+#   warned that unbounded growth "can OOM the V100's VRAM". Checkpoints are
+#   HOST memory, not VRAM. The payload is three plain std::vector<uint8_t>
+#   buffers (common/common.h:1174-1179) filled by llama_state_seq_get_data_ext
+#   copying sequence state OUT of the context (common/common.cpp:2290-2294).
+#   So the cap bounds RSS, not VRAM, and checkpoints do not compete with the
+#   KV cache for room on the card.
+#
+#   Measured sizes, read from this slot's own trace log at -lv 4 while
+#   benchmarking at ~99k tokens: 536.666 / 538.678 / 538.784 MiB per
+#   checkpoint. Size grows with prompt length at roughly
+#   149.5 + 0.00393 * n_tokens MiB, so four checkpoints cost about 2.6 GiB of
+#   host RAM at 131072 and 4.6 GiB at 262144. The box has ~26 GiB available,
+#   so this is a budget to be aware of rather than a constraint. Read the
+#   `created context checkpoint ... size =` lines rather than trusting this
+#   formula after any model change -- it is a two-point fit over a narrow
+#   range.
 #
 # --n-predict 32768: cap on generated tokens; carried over from the live
 #   sidecar.
@@ -105,10 +217,48 @@ n_gpu_layers = -1
 #
 #   Re-measure before moving the encoder onto the GPU, and re-check the
 #   projector_type literal against libmtmd after any llama.cpp upgrade.
+# *** E3 TRIAL CONFIGURATION (2026-12-02) -- NOT a settled setting. ***
+#
+# The last two lines of this list are the experiment and both come out again
+# once it is scored:
+#
+#   --cache-type-k/-v q8_0  the thing under test. ctx_size is deliberately
+#     LEFT AT 131072 so this is a clean A/B: the only variable is the cache
+#     type, which isolates what Volta's dequant path costs on prefill. If
+#     that cost is acceptable, the next step is 196608 with this same cache
+#     type (projected ~3954 MiB free, +50% context); if it is not, the
+#     fallback is 147456 at f16, which is the f16 ceiling on this card.
+#
+#   -lv 4  the fit and KV-cache lines are LOG_TRC and the slot's default
+#     verbosity of 3 drops them, so without this the trial cannot be
+#     verified. Level 4 is trace; 5 is debug and floods the journal.
+#
+# Expect TWO llama_kv_cache lines in the trial log, not one: the target
+# context and the MTP draft's. The draft is a separate context sized 1:1 with
+# ctx_size (common/speculative.cpp:2549-2553) whose KV covers only the nextn
+# layer (src/llama-model.cpp:2676-2682), and it inherits these cache types.
+# MEASURED 2026-12-02 at 131072 q8_0, and the second line is a correction:
+#
+#   llama_kv_cache: size = 4352.00 MiB (131072 cells, 16 layers, 1/1 seqs),
+#       K (q8_0): 2176.00 MiB, V (q8_0): 2176.00 MiB     <- target, quantized
+#   llama_kv_cache: size =  512.00 MiB (131072 cells,  1 layers, 1/1 seqs),
+#       K (f16):  256.00 MiB, V (f16):  256.00 MiB       <- draft, STILL f16
+#
+# The draft's single layer and its 512 MiB both match the 4 KiB/token/layer
+# model exactly. What does NOT hold is the assumption that the draft inherits
+# --cache-type-k/-v: it does not. The draft cache stays f16 whatever the
+# target is set to, so the draft term is 4 KiB/token REGARDLESS of cache type
+# -- 512 MiB at 131072, 768 at 196608, 1024 at 262144. Budget it as f16
+# always.
 flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
          "--spec-type", "draft-mtp", "--spec-draft-n-max", "1",
          "--mmproj", "/opt/llama/models/Qwen3.8-27B-mmproj-F16.gguf",
-         "--mmproj-device", "none"]
+         "--mmproj-device", "none",
+         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+# "-lv", "4" was carried only for the E3/MAX trials, to make the KV and
+# recurrent allocation lines readable in the journal. It is dropped now that
+# the numbers are recorded below; restore it if the accounting is ever in
+# question again.
 
 # Sampling: every sampler llama.cpp applies, all keys required.
 #
@@ -135,7 +285,31 @@ presence_penalty = 0.0
 frequency_penalty = 0.0
 repeat_penalty = 1.0
 
-[slots.main.verified]
-date = "2026-11-22"
-llama_cpp_build = 11136
-llama_cpp_commit = "057494f93"
+# Measured at ctx_size = 237568 with q8_0 KV, 2026-12-02, against the f16
+# 131072 baseline. Prefill is essentially unchanged; generation pays the
+# Volta decode dequant cost; recall never regressed.
+#
+#   depth    prefill tok/s         gen tok/s        recall
+#    1024    638.9  ( -3.0%)    33.5  ( -2.7%)    5/5
+#   32768    610.7  ( +0.2%)    36.7  ( -8.1%)    5/5
+#   65536    483.9  ( -1.6%)    18.1  (-39.8%)    4/5  <- same needle the
+#   99000    396.7  ( -3.4%)    19.1  (-41.4%)    5/5     f16 baseline also
+#  120000    369.0  ( -1.1%)    24.5  (-22.3%)    5/5     missed; not a
+#  230000    248.5  (no baseline) 16.2            5/5     regression
+#
+# Two cautions on the generation column. The 65536 and 99000 figures are
+# medians of wide warm-sample spreads (20% and 16%); 32768 and 230000 were
+# stable to better than 0.1%. That instability clusters at 65k-99k in all
+# three runs on 2026-12-02, including the f16 baseline, so treat those two
+# percentages as +/- 10 points, not as point estimates. And do not re-derive
+# a "decode halves by 90k" rule from them: the f16 baseline declined only
+# 18% over the same span. Re-measure with scripts/ctx-depth-bench.py rather
+# than trusting any number copied out of this comment.
+#
+# [slots.main.verified] deliberately absent: the cache type changed on
+# 2026-12-02 for the E3 trial, so the 2026-11-22 pass no longer describes this
+# configuration and /swap must refuse it unless "trial" is true.
+# scripts/onboard.py writes the new block after a successful trial -- do not
+# add one by hand. If E3 is rejected, restore this file with
+# `git checkout config/models/Qwen3.8-27B-UD-Q6_K.toml`, which brings the
+# 2026-11-22 block back with it.

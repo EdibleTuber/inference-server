@@ -30,17 +30,68 @@ home = "egpu"
 [slots.egpu]
 # Context window size in tokens.
 #
-# Measured, not projected. Qwen3.6-35B-A3B keeps a KV cache on only 10 of its
-# 40 layers (3 Gated DeltaNet : 1 gated attention), 2 KV heads x 256 dims, so
-# ~20 KiB/token. llama-server's own accounting at this value:
+# Qwen3.6-35B-A3B keeps a KV cache on only 10 of its 40 layers
+# (block_count 40, full_attention_interval 4), 2 KV heads x 256 dims for K
+# and V, so ~20 KiB/token at f16. Those four numbers are from this GGUF's
+# own header, not the model card.
 #
-#   llama_kv_cache: size = 2560.00 MiB (131072 cells, 10 layers, 1/1 seqs)
-#   common_params_fit_impl: will leave 1767 >= 1024 MiB of free device memory
+# MEASURED on 2026-12-02 by a trial load on this card (llama.cpp b11136,
+# commit 057494f93). llama-server's own accounting, read from the journal of
+# llama-server-egpu.service with the slot running at -lv 4:
 #
-# i.e. 18071 MiB weights + 2560 MiB KV + compute, everything on the GPU with
-# ~1.7 GiB to spare. Re-derive from those two log lines after any model
-# change rather than scaling the number.
-ctx_size = 131072
+#   common_params_fit_impl: projected to use 21595 MiB of device memory
+#                           vs. 22691 MiB of free device memory
+#   common_params_fit_impl: will leave 1096 >= 1024 MiB of free device
+#                           memory, no changes needed
+#   llama_context:          n_ctx = 163840
+#   llama_kv_cache:         size = 3200.00 MiB (163840 cells, 10 layers,
+#                           1/1 seqs), K (f16): 1600.00, V (f16): 1600.00
+#   llama_memory_recurrent: size = 62.81 MiB (1 cells, 40 layers, 1 seqs)
+#   resolve_fused_ops:      Flash Attention enabled
+#
+# `nvidia-smi` after the load: 21765 of 23040 MiB. "no changes needed" is the
+# line that matters most -- it means llama.cpp did NOT reduce the context and
+# did NOT move any expert tensor to host RAM. Check for `context size
+# reduced`, `overflow`, and `=CPU` in the load log after any change here; the
+# precedent for the silent version of that failure is in this file's
+# n_gpu_layers comment below.
+#
+# Note the recurrent state is 62.81 MiB on this model (40 blocks, 30 of them
+# SSM), not the 149.62 MiB the V100's 64-block model reports -- do not carry
+# that number across profiles.
+#
+# To re-derive for a DIFFERENT value, do not scale by hand. llama.cpp will
+# compute it without loading anything --
+# `scripts/vram-budget-sweep.sh` runs llama-fit-params for a set of
+# candidate values:
+#
+#   scripts/vram-budget-sweep.sh <this gguf> <this card's uuid> \
+#       131072 163840 196608 262144 262144:q8_0:q8_0
+#
+# -- it measures the requirement without allocating weights
+# (common/fit.cpp:56-58 sets no_alloc = true and
+# load_mode = LLAMA_LOAD_MODE_NONE), so it is safe to run against this card
+# while it is serving. What it reported on 2026-12-02, against the card's
+# 23040 MiB (columns: model / KV+recurrent / compute / total / left). Its
+# figures run ~230 MiB above the real load because it cannot model this
+# profile's other flags, which is the conservative direction:
+#
+#   131072 f16   18071   2622   493   21186   1854   <- the value this replaces
+#   163840 f16   18071   3262   493   21826   1214
+#   196608 f16   18071   3902   493   22466    574   under the 1024 margin
+#   262144 f16   18071   5182   493   23746   -706   does not fit
+#   262144 q8_0  18071   2782   821   21674   1366
+#
+# 163840 is the largest f16 value that still clears llama.cpp's own 1024 MiB
+# --fit-target. Going further needs --cache-type-k/-v q8_0, which reaches the
+# model's full native 262144 (context_length in the GGUF header) -- that is a
+# separate experiment, because quantized KV changes the CUDA kernel chosen for
+# PREFILL on this card: Pascal dispatches quantized-KV prefill to TILE/MMA_F16,
+# which set need_f16_K/V (ggml/src/ggml-cuda/fattn.cu:722-727) and dequantize
+# the whole cache back to f16 on every call (fattn-common.cuh:1026-1042).
+# Generation is unaffected -- it takes the VEC kernel, which reads q8_0
+# natively. See docs/superpowers/specs/2026-12-02-context-expansion-design.md.
+ctx_size = 163840
 
 # Number of model layers to offload to GPU. -1 = all.
 #
@@ -68,6 +119,12 @@ n_gpu_layers = -1
 #
 # --n-predict 32768: cap on generated tokens; carried over from the live
 #   sidecar.
+# To re-verify the memory accounting after any change to ctx_size or to the
+# model, add "-lv", "4" here for the trial load and take it out again: the
+# fit and KV-cache lines are LOG_TRC (common/fit.cpp:321-443) and the slot's
+# default verbosity of 3 drops them, so without it a trial proves nothing.
+# Level 4 is trace; level 5 adds per-node debug output that floods the
+# journal. It is deliberately absent in the serving configuration.
 flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768"]
 
 # Sampling: every sampler llama.cpp applies, all keys required.
@@ -90,7 +147,12 @@ presence_penalty = 0.0
 frequency_penalty = 0.0
 repeat_penalty = 1.0
 
+# [slots.egpu.verified] deliberately absent: ctx_size changed on 2026-12-02,
+# so the 2026-11-01 pass no longer describes this configuration and /swap must
+# refuse it unless "trial" is true. scripts/onboard.py writes the new block
+# after a successful trial -- do not add one by hand.
+
 [slots.egpu.verified]
-date = "2026-11-01"
+date = "2026-12-02"
 llama_cpp_build = 11136
 llama_cpp_commit = "057494f93"

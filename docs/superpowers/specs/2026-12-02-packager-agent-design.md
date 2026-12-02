@@ -137,8 +137,25 @@ report precisely:
 1. **Repo allowlist.** `--repo` must match a hardcoded list of permitted
    roots. Any other value is refused. The script does not infer the repo from
    the current directory.
-2. **No wholesale staging.** Refuse if any `--paths` entry is `-A`, `--all`,
-   `.`, `:/`, or resolves outside `--repo`. Staging is always
+2. **No wholesale staging.** CORRECTED 2026-12-02, after review: this
+   invariant originally read "refuse if any `--paths` entry is `-A`, `--all`,
+   `.`, `:/`" -- a four-token denylist. That was wrong, and it was caught only
+   because a reviewer ran it: `git add -- '*'` stages every file in the repo,
+   and `:(top)`, `:/*`, `:(glob)**` and `:!x` bypass the list too. Git pathspec
+   magic is open-ended, so no denylist of it can be complete. This is the same
+   failure mode `planner.md`'s Serena allowlist exists to avoid -- "a blocklist
+   went stale on the first try".
+
+   The rule is structural instead, and needs no list maintained:
+
+   - every git subprocess runs with `GIT_LITERAL_PATHSPECS=1`, so pathspec
+     magic is never interpreted; and
+   - each `--paths` entry must name something real -- an existing filesystem
+     entry inside `--repo`, or a path `git ls-files` knows (so staging a
+     deletion still works). A wildcard satisfies neither.
+
+   The four-token check is kept only as a fast, explicit refusal with a clear
+   message. It is a convenience, not the boundary. Staging is always
    `git -C <repo> add -- <explicit paths>`.
 3. **No silent absorption.** Compute the set of modified and untracked files
    in the tree. If any file outside `--paths` is dirty, refuse, listing them.
@@ -149,6 +166,20 @@ report precisely:
    `credentials.json`, `settings.local.json`, `*.pem`, `id_rsa*`, `*.key`,
    `*token*`) even when explicitly named. The denylist beats the request.
 6. **No network.** The script contains no push, fetch, remote or `gh` call.
+
+6a. **Scrubbed git environment.** ADDED 2026-12-02, after review: a missing
+   invariant, not a wrong one. Every git subprocess inherited the caller's
+   environment, so `GIT_WORK_TREE` plus `GIT_DIR` made
+   `rev-parse --show-toplevel` return a directory containing no repository --
+   defeating invariant 1 from outside -- and `GIT_CONFIG_GLOBAL` with
+   `core.hooksPath` is arbitrary code execution on commit. Every git call goes
+   through one helper that drops every `GIT_*` variable and then sets
+   `GIT_LITERAL_PATHSPECS=1`, `GIT_CONFIG_NOSYSTEM=1`,
+   `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null` and
+   `GIT_TERMINAL_PROMPT=0`. One helper rather than per-call scrubbing, so a
+   later change cannot add an unscrubbed call by accident. Local repo hooks are
+   left alone: they are the repo owner's own code, and the attack was injected
+   global config.
 7. **Report the outcome from the command, not from a pipeline.** Check the
    return code of `git commit` itself; then confirm `HEAD` actually moved and
    print the new sha. Print the final `git -C <repo> status --short`.
@@ -198,6 +229,21 @@ host, and that is the acute need it was written for.
 Consequence to accept if it stays unversioned: a change to `package.py` cannot
 be reviewed as a diff, and a regression in it cannot be bisected. For an
 enforcing script that is a real cost, not a theoretical one.
+
+## What review changed in this document
+
+Two of the seven invariants above were wrong or missing, and both were found
+by running the code rather than reading it. Recorded here rather than silently
+edited, because the plan that argued from this spec carried the same defects
+and an implementer transcribed them faithfully -- which was the right thing for
+the implementer to do.
+
+- Invariant 2 specified a denylist where only a structural rule can work.
+- Invariant 6a did not exist; the environment was simply not considered.
+
+The lesson worth keeping: this document's anti-goals already said "a script
+that trusts its arguments" was a failure mode, and the invariant list still
+specified one. An anti-goal is not a safeguard.
 
 ## Resolved
 

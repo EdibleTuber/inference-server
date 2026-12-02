@@ -15,7 +15,7 @@
 - Code and tests live in `~/.config/opencode/scripts/`, which is **not** a git repository. Accepted consequence, recorded in the spec: changes to the enforcing script cannot be reviewed as a diff.
 - `package.py` is the security boundary and must not trust its arguments. `editor.md` records that opencode's `external_directory: deny` does **not** confine shell reads, so the script cannot rely on opencode permissions to constrain which repository it touches.
 - The script contains no push, fetch, remote, or `gh` call. This is a property of the source, tested by inspecting the source.
-- Exit codes: `0` commit created; `2` usage error (matching `mutate.py`); `10` repo not allowlisted; `11` invalid or wholesale path; `12` unrelated dirty files; `13` default branch or detached HEAD; `14` secret-looking path; `15` commit failed or HEAD did not move.
+- Exit codes: `0` commit created; `2` usage error (matching `mutate.py`); `10` repo not allowlisted; `11` invalid or wholesale path; `12` unrelated dirty files; `13` default branch or detached HEAD; `14` secret-looking path; `15` commit failed or HEAD did not move; `16` repository mid-merge or mid-rebase.
 - Every test runs against a repository the test itself creates in `tmp_path`. No test touches a real checkout.
 - **No task commits `package.py` or its tests** — they live outside git, so the usual TDD commit step is unavailable for them. The two repo-side documents (spec and plan) are committed once, in Task 5's final step, after the seat has been verified working.
 - Every rule's test must fail if that rule is deleted from the script. A test that passes against the pre-rule script proves nothing.
@@ -125,7 +125,7 @@ Temporarily make `resolve_repo` return `Path(repo).resolve()` unconditionally; c
 - Consumes: `Refusal`, `resolve_repo` from Task 1.
 - Produces:
   - `check_branch(repo: Path) -> str` — returns the current branch name; raises `Refusal(13, ...)` when `git -C <repo> rev-parse --abbrev-ref HEAD` yields `main`, `master`, or `HEAD` (detached).
-  - `check_repo_state(repo: Path) -> None` — raises `Refusal(13, ...)` when `.git/MERGE_HEAD`, `.git/rebase-merge` or `.git/rebase-apply` exists. Note `.git` may be a file in a worktree; resolve the real git dir with `git -C <repo> rev-parse --git-dir`.
+  - `check_repo_state(repo: Path) -> None` — raises `Refusal(16, ...)` when `.git/MERGE_HEAD`, `.git/rebase-merge` or `.git/rebase-apply` exists. Note `.git` may be a file in a worktree; resolve the real git dir with `git -C <repo> rev-parse --git-dir`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -150,7 +150,7 @@ def test_mid_merge_refused(tmp_path):
     git_dir = Path(git_out(repo, "rev-parse", "--git-dir"))
     (git_dir / "MERGE_HEAD").write_text(head(repo) + "\n")
     before = head(repo)
-    assert run_package(repo=repo, paths=["a.txt"]).returncode == 13
+    assert run_package(repo=repo, paths=["a.txt"]).returncode == 16
     assert head(repo) == before
 ```
 
@@ -202,24 +202,13 @@ def test_unrelated_path_with_space_is_detected(tmp_path):
     assert head(repo) == before
     assert "their notes.txt" in res.stderr
 
-def test_allow_unrelated_permits_and_echoes(tmp_path):
-    repo = make_repo(tmp_path, "projects/demo")
-    write(repo, "mine.txt", "mine")
-    write(repo, "theirs.txt", "wip")
-    res = run_package(repo=repo, paths=["mine.txt"], allow_unrelated=["theirs.txt"])
-    assert res.returncode == 0
-    assert "theirs.txt" in res.stdout                  # exemption appears in the transcript
-    assert staged_paths_of_head(repo) == {"mine.txt"}  # theirs.txt NOT committed
-
-def test_clean_tree_apart_from_named_paths_proceeds(tmp_path):
-    repo = make_repo(tmp_path, "projects/demo")
-    write(repo, "mine.txt", "mine")
-    assert run_package(repo=repo, paths=["mine.txt"]).returncode == 0
 ```
 
 - [ ] **Step 2: Run to verify they fail**
 
-Expected: FAIL — `check_unrelated` not defined. Note `test_allow_unrelated_permits_and_echoes` and `test_clean_tree...` depend on Task 4's commit path; if Task 4 is not yet done they fail for that reason, which is expected and acceptable here.
+Expected: FAIL — `check_unrelated` not defined. Both tests here assert a
+refusal, so they pass or fail entirely within this task; nothing in Task 3
+depends on the commit path.
 
 - [ ] **Step 3: Implement `dirty_paths` and `check_unrelated`; call them from `main` after `check_repo_state`**
 
@@ -236,7 +225,7 @@ Expected: FAIL — `check_unrelated` not defined. Note `test_allow_unrelated_per
 - Modify: `~/.config/opencode/scripts/tests/test_package.py`
 
 **Interfaces:**
-- Consumes: everything above.
+- Consumes: everything above. **Moved here from Task 3 by pre-flight Ruling 2:** `test_allow_unrelated_permits_and_echoes` and `test_clean_tree_apart_from_named_paths_proceeds`, because both assert `returncode == 0` and so need `do_commit`, which this task introduces.
 - Produces:
   - `SECRET_PATTERNS: tuple[str, ...]` — `(".env*", "credentials.json", "settings.local.json", "*.pem", "id_rsa*", "*.key", "*token*")`. Matched case-insensitively with `fnmatch` against **every path component**, not just the basename, so `.claude/settings.local.json` is caught.
   - `check_secrets(paths: list[str]) -> None` — raises `Refusal(14, ...)` naming the offending path. Applies to explicitly named paths; the denylist beats the request.
@@ -284,6 +273,20 @@ def test_successful_commit_stages_exactly_the_named_paths(tmp_path):
     assert head(repo) != before
     assert staged_paths_of_head(repo) == {"a.txt", "b.txt"}   # relationship
     assert git_out(repo, "status", "--porcelain") == ""
+
+def test_allow_unrelated_permits_and_echoes(tmp_path):
+    repo = make_repo(tmp_path, "projects/demo")
+    write(repo, "mine.txt", "mine")
+    write(repo, "theirs.txt", "wip")
+    res = run_package(repo=repo, paths=["mine.txt"], allow_unrelated=["theirs.txt"])
+    assert res.returncode == 0
+    assert "theirs.txt" in res.stdout                  # exemption appears in the transcript
+    assert staged_paths_of_head(repo) == {"mine.txt"}  # theirs.txt NOT committed
+
+def test_clean_tree_apart_from_named_paths_proceeds(tmp_path):
+    repo = make_repo(tmp_path, "projects/demo")
+    write(repo, "mine.txt", "mine")
+    assert run_package(repo=repo, paths=["mine.txt"]).returncode == 0
 
 def test_source_references_no_network_verb():
     """Rule 6 is a property of the source. Docstrings are excluded, so the

@@ -37,7 +37,11 @@ from pathlib import Path
 # Files whose contents must be byte-identical across hosts. opencode.json is
 # deliberately absent: its baseURL has to differ on the target, so it is
 # checked structurally instead.
-STRICT_GLOBS = ("agents/*.md", "AGENTS.md", "scripts/*.py")
+# scripts/tests/*.py is here because those tests ARE the evidence that
+# package.py's refusals work. Without this glob the port checklist would
+# carry the security boundary but not the proof it holds, and a host could
+# run the script with no way to tell whether it still refuses anything.
+STRICT_GLOBS = ("agents/*.md", "AGENTS.md", "scripts/*.py", "scripts/tests/*.py")
 
 # Backup suffixes opencode does not load. Listed so the check can tell you
 # when the target has stale copies that will confuse a later diff.

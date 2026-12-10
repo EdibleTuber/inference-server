@@ -50,6 +50,11 @@ fi
 
 usermod -aG llama _llama
 usermod -aG video _llama  # GPU access
+# The manager stats each profile's GGUF at startup (manager/profiles.py
+# load_profile), which needs search permission on the models dir: the group
+# grants it even if that dir is ever closed to others. doctor.sh check 1
+# demands this membership.
+usermod -aG llama _llama-mgr
 
 SUDO_USER_NAME="${SUDO_USER:-}"
 if [[ -n "$SUDO_USER_NAME" ]]; then

@@ -355,7 +355,8 @@ def _expand(slot: str, model_env_path: Path) -> list[str]:
 def _slot_prefix(slot: str) -> list[str]:
     env = parse_env_file((REPO / "config" / SLOT_ENV[slot]).read_text())
     return ["/opt/llama/bin/llama-server", "--host", env["HOST"], "--port", env["PORT"],
-            "--device", "CUDA0", "--parallel", "1", "--cache-ram", "0"]
+            "--device", "CUDA0", "--parallel", "1", "--cache-ram", "40960",
+            "--slot-prompt-similarity", "0.5"]
 
 
 @pytest.mark.parametrize("slot", ["main", "egpu"])

@@ -41,6 +41,7 @@ _SLOT_OWNED_FLAGS = frozenset({
     "--host", "--port", "--device", "-dev",
     "--parallel", "-np",
     "--cache-ram", "-cram",
+    "--slot-prompt-similarity", "-sps",
 })
 
 _RENDERER_FLAGS = frozenset({

@@ -45,6 +45,20 @@ Group=_llama
 # that value is obtained and why an ordinal is not sufficient.
 Environment=DEVICE=CUDA0
 
+# Huge pages for malloc. The prompt cache copies whole slot states (2 GB for a
+# long conversation) to and from host RAM on every switch; letting glibc back
+# those buffers with transparent huge pages halved the cost of each save
+# (2.0 s -> 0.9 s measured, 2026-12-10). Set here, not in the env file, so a
+# redeploy of the unit carries it to a host whose env file already exists.
+Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1
+
+# Hard cap on host RAM: the 40 GiB prompt cache plus the ~3 GiB the process
+# measured above it. If memory ever grows past that, systemd kills and
+# restarts this slot instead of the kernel OOM killer picking a victim.
+# The model file's page cache counts toward it but is reclaimed before any
+# kill; the weights themselves live in VRAM.
+MemoryMax=48G
+
 # The generated model env file: the manager renders this slot's section of
 # the current model's profile into it on every swap, so every model-specific
 # setting lives in one place and is rewritten whole -- nothing can carry over
@@ -68,13 +82,23 @@ EnvironmentFile=/etc/llama/llama-server.env
 #   wants the whole window, so it is 1. Raising it silently shrinks the usable
 #   context unless --ctx-size is raised to match. It also bounds how many
 #   concurrent conversations can each grow their own checkpoint stack at once.
-# --cache-ram 0: DISABLE llama-server's default host-memory KV/prompt cache.
-#   That cache (default ~8GB, llama.cpp PR #16391) accumulates KV across
-#   conversations and never releases, and its size cap is ineffective on Linux
-#   due to overcommit (issue #22629) — it grew unbounded to 23.6GB and OOM-killed
-#   this service (2026-07-04). Disabling it drops idle host RAM ~9.7GB -> ~250MB
-#   and makes memory grow-under-load / release-on-idle instead of leaking.
-#   Trade-off: no cross-conversation prompt reuse (minor prefill cost).
+# --cache-ram 40960: keep up to 40 GiB of saved slot states (KV, recurrent
+#   state, checkpoints) in host RAM, so a conversation that loses the slot to
+#   another one resumes without re-processing its prompt. With opencode fanning
+#   out 8 subagents onto this one slot, replaying real transcripts took 1818 s
+#   with the cache off and 649 s with this config (2026-12-10, inferencelab).
+#   This was 0 after the 2026-07-04 OOM: the cap was then not enforced, and the
+#   cache grew to 23.6 GB on a 32 GB box. llama.cpp 6c487e2f7 (2026-07-07)
+#   evicts the oldest entries before allocating a new one, which build 11136
+#   includes; measured on this host the cache stopped at 40 GiB with process
+#   anon memory flat at 42.7 GiB. Saved states are never released when idle,
+#   only evicted, so a busy slot sits near the cap. MemoryMax= above is the
+#   backstop if anything outside the cache grows.
+# --slot-prompt-similarity 0.5: keep the slot for a request whose prompt
+#   shares at least half its tokens with the slot's, without saving to the
+#   cache. At 0 every request saves the whole state (about 2 s each on this
+#   host), which made single-agent use 21% slower; at 0.5 only real switches
+#   between conversations go through the cache.
 # $MODEL_ARGS: the whole per-model argument list, rendered by the manager from
 #   the model's profile on every swap. Deliberately NOT hardcoded here: the
 #   model-specific settings must travel with the model, not with the service
@@ -91,7 +115,8 @@ ExecStart=/opt/llama/bin/llama-server \
     --port ${PORT} \
     --device ${DEVICE} \
     --parallel 1 \
-    --cache-ram 0 \
+    --cache-ram 40960 \
+    --slot-prompt-similarity 0.5 \
     $MODEL_ARGS
 
 # Auto-restart on crash with delay to prevent loops.

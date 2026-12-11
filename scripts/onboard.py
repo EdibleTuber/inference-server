@@ -56,6 +56,7 @@ import httpx
 
 from manager.names import same_model
 from manager.profiles import ProfileError, load_profile
+from manager.slot_config import build_slots
 
 class _TokenRequired(Exception):
     """The manager answered 401: it requires a token this run did not send."""
@@ -64,7 +65,8 @@ class _TokenRequired(Exception):
 MANAGER_ENV = "/etc/llama/manager.env"
 DEPLOYED_PROFILES = "/etc/llama/models.d"
 MODELS_DIR = "/opt/llama/models"
-LLAMA_SERVER = "/opt/llama/bin/llama-server"
+# No fixed binary: each slot's unit names its own (the slots can run different
+# llama.cpp builds), so the build is read from the binary the slot's unit runs.
 
 _VERSION_RE = re.compile(r"build (\d+), commit (\w+)")
 
@@ -148,7 +150,7 @@ def onboard(
     repo_profiles: str,
     deployed_profiles: str,
     models_dir: str,
-    llama_version: Callable[[], tuple[int, str]],
+    llama_version: Callable[[str], tuple[int, str]],
     today: Callable[[], str],
     timeout: float = 900,
     poll: float = 2,
@@ -288,7 +290,7 @@ def onboard(
         return 1
 
     try:
-        build, commit = llama_version()
+        build, commit = llama_version(slot)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"could not determine the llama.cpp build: {exc}")
         return 1
@@ -311,9 +313,45 @@ def onboard(
     return 0
 
 
-def _llama_version() -> tuple[int, str]:
+def slot_unit(env_text: str, slot: str) -> str:
+    """The systemd unit of `slot`, resolved from the body of manager.env by the
+    manager's own rules (manager.slot_config.build_slots)."""
+    env: dict[str, str] = {}
+    for line in env_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        env[key.strip()] = value.strip()
+    for s in build_slots(env.get):
+        if s.name == slot:
+            return s.systemd_unit
+    raise ValueError(f"slot {slot!r} is not in manager.env's SLOTS")
+
+
+_EXEC_PATH_RE = re.compile(r"\bpath=(\S+)")
+
+
+def exec_path_from_show(text: str) -> str:
+    """The binary from `systemctl show -p ExecStart --value <unit>` output
+    (`{ path=/opt/llama/bin/llama-server ; argv[]=... }`). An unknown unit
+    prints nothing, which is an error rather than a default."""
+    match = _EXEC_PATH_RE.search(text)
+    if match is None:
+        raise ValueError(f"no ExecStart path in: {text!r}")
+    return match.group(1)
+
+
+def _slot_binary(slot: str) -> str:
+    unit = slot_unit(Path(MANAGER_ENV).read_text(encoding="utf-8"), slot)
+    shown = subprocess.run(["systemctl", "show", "-p", "ExecStart", "--value", unit],
+                           capture_output=True, text=True, timeout=30, check=True)
+    return exec_path_from_show(shown.stdout)
+
+
+def _llama_version(slot: str) -> tuple[int, str]:
     # --version prints a log line before the version line; search both streams.
-    result = subprocess.run([LLAMA_SERVER, "--version"], capture_output=True,
+    result = subprocess.run([_slot_binary(slot), "--version"], capture_output=True,
                             text=True, timeout=30)
     return parse_llama_version((result.stdout or "") + (result.stderr or ""))
 

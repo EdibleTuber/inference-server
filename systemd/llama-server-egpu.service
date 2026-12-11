@@ -82,7 +82,11 @@ EnvironmentFile=/etc/llama/llama-server-egpu.env
 #   this slot is swappable too, and settings tuned for one model are wrong
 #   for the next. MUST stay unbraced: systemd word-splits $VAR but passes
 #   ${VAR} as a single argument, which llama-server rejects.
-ExecStart=/opt/llama/bin/llama-server \
+# /opt/llama/llamacpp-b13151, not /opt/llama/bin (the main slot's build):
+#   the P40's models (qwen4, flint) need b13151, and b13151 halves the
+#   V100's prefill (8-agent replay of Qwen3.8: 1161 s against 674 s on
+#   b11136, 2026-12-11), so each slot pins its own build.
+ExecStart=/opt/llama/llamacpp-b13151/bin/llama-server \
     --host ${HOST} \
     --port ${PORT} \
     --device ${DEVICE} \

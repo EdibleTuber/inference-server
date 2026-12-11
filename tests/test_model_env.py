@@ -21,6 +21,9 @@ from tests.systemd_expand import expand_exec_start, parse_env_file
 REPO = Path(__file__).resolve().parent.parent
 UNIT = {"main": "llama-server.service", "egpu": "llama-server-egpu.service"}
 SLOT_ENV = {"main": "llama-server.env", "egpu": "llama-server-egpu.env"}
+# Each slot pins its own llama.cpp build (see the egpu unit's ExecStart comment).
+BINARY = {"main": "/opt/llama/bin/llama-server",
+          "egpu": "/opt/llama/llamacpp-b13151/bin/llama-server"}
 SLOT_OWNED = {"MODEL_PATH", "SAMPLING_ARGS", "CTX_SIZE", "N_GPU_LAYERS", "MODEL_ARGS"}
 
 
@@ -354,7 +357,7 @@ def _expand(slot: str, model_env_path: Path) -> list[str]:
 
 def _slot_prefix(slot: str) -> list[str]:
     env = parse_env_file((REPO / "config" / SLOT_ENV[slot]).read_text())
-    return ["/opt/llama/bin/llama-server", "--host", env["HOST"], "--port", env["PORT"],
+    return [BINARY[slot], "--host", env["HOST"], "--port", env["PORT"],
             "--device", "CUDA0", "--parallel", "1", "--cache-ram", "40960",
             "--slot-prompt-similarity", "0.5"]
 

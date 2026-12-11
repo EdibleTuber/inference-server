@@ -173,7 +173,7 @@ def _run(env, fake, model=NEW, slot="main", *, timeout=5.0, poll=0):
     return onboard_mod.onboard(
         model, slot, client=client, repo_profiles=str(env["repo"]),
         deployed_profiles=str(env["deployed"]), models_dir=str(env["models"]),
-        llama_version=lambda: (11136, "057494f93"), today=lambda: "2026-10-31",
+        llama_version=lambda slot: (11136, "057494f93"), today=lambda: "2026-10-31",
         timeout=timeout, poll=poll)
 
 
@@ -481,4 +481,59 @@ def test_the_llama_version_is_read_from_stderr(monkeypatch):
             "0.00.000.533 I srv  llama_server: initializing ...\n"
             "version: 0.4.1-dev (build 11136, commit 057494f93)\n"))
     monkeypatch.setattr(onboard_mod.subprocess, "run", fake_run)
-    assert onboard_mod._llama_version() == (11136, "057494f93")
+    monkeypatch.setattr(onboard_mod, "_slot_binary", lambda slot: "/x/llama-server")
+    assert onboard_mod._llama_version("main") == (11136, "057494f93")
+
+
+MANAGER_ENV_TWO_SLOTS = """\
+# comment
+LLAMA_SERVER_PORT=8081
+LLAMA_SERVER_UNIT=llama-server.service
+SLOTS=main,egpu
+SLOT_EGPU_PORT=8084
+SLOT_EGPU_UNIT=llama-server-egpu.service
+"""
+
+
+@pytest.mark.parametrize("slot,unit", [("main", "llama-server.service"),
+                                       ("egpu", "llama-server-egpu.service")])
+def test_slot_unit_follows_the_managers_rules(slot, unit):
+    assert onboard_mod.slot_unit(MANAGER_ENV_TWO_SLOTS, slot) == unit
+
+
+def test_slot_unit_refuses_a_slot_manager_env_does_not_have():
+    with pytest.raises(ValueError):
+        onboard_mod.slot_unit(MANAGER_ENV_TWO_SLOTS, "spare")
+
+
+def test_exec_path_from_show():
+    # Verbatim shape from `systemctl show -p ExecStart --value` on the host, 2026-12-11.
+    shown = ("{ path=/opt/llama/bin/llama-server ; argv[]=/opt/llama/bin/llama-server "
+             "--host ${HOST} --port ${PORT} $MODEL_ARGS ; ignore_errors=no ; "
+             "start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n")
+    assert onboard_mod.exec_path_from_show(shown) == "/opt/llama/bin/llama-server"
+
+
+def test_exec_path_from_show_refuses_an_unknown_unit():
+    # An unknown unit prints an empty value with exit 0.
+    with pytest.raises(ValueError):
+        onboard_mod.exec_path_from_show("\n")
+
+
+def test_the_build_is_read_from_the_slots_own_binary(monkeypatch, tmp_path):
+    """Slots run different builds: the version probe must run the binary the
+    named slot's unit runs, not a fixed path."""
+    env_file = tmp_path / "manager.env"
+    env_file.write_text(MANAGER_ENV_TWO_SLOTS)
+    monkeypatch.setattr(onboard_mod, "MANAGER_ENV", str(env_file))
+    paths = {"llama-server.service": "/opt/a/llama-server",
+             "llama-server-egpu.service": "/opt/b/llama-server"}
+    builds = {"/opt/a/llama-server": "build 11136, commit 057494f93",
+              "/opt/b/llama-server": "build 13151, commit f7c9e791e"}
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "systemctl":
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{{ path={paths[cmd[-1]]} ; }}\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=f"version: x ({builds[cmd[0]]})\n")
+    monkeypatch.setattr(onboard_mod.subprocess, "run", fake_run)
+    assert onboard_mod._llama_version("main") == (11136, "057494f93")
+    assert onboard_mod._llama_version("egpu") == (13151, "f7c9e791e")

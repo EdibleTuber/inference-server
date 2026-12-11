@@ -263,3 +263,82 @@ def test_deploy_refuses_an_untracked_profile(tmp_path):
     r = _run_script(clone, tmp_path=tmp_path)
     assert r.returncode == 3, r.stdout + r.stderr
     assert "Stray-Q4.toml" in r.stdout
+
+
+# --- the provenance stamp when nothing has drifted ----------------------------
+#
+# A host whose manager was copied over (a move to a new machine) matches the
+# checkout byte for byte but has no DEPLOYED_FROM. The script used to exit 0
+# on "no drift" before the stamping step, so no run could ever write one.
+#
+# Writing the stamp needs root, and this host forbids unprivileged user
+# namespaces, so the root path runs with stubs first on PATH: `id` that
+# reports uid 0, and `chown`/`systemctl` that only record their arguments.
+
+def _fake_root_path(tmp_path) -> str:
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    stubs = {
+        "id": 'if [ "${1:-}" = "-u" ]; then echo 0; else exec /usr/bin/id "$@"; fi\n',
+        "chown": f'echo "chown $*" >> {log}\n',
+        "systemctl": f'echo "systemctl $*" >> {log}\n',
+    }
+    for name, body in stubs.items():
+        stub = bin_dir / name
+        stub.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        stub.chmod(0o755)
+    return f"{bin_dir}:/usr/bin:/bin"
+
+
+def _head(clone) -> str:
+    return subprocess.run(["git", "-C", str(clone), "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_a_matching_host_with_no_stamp_gets_one_without_a_restart(tmp_path):
+    clone = _clone(tmp_path)
+    _deploy_everything(clone, tmp_path)
+    stamp = tmp_path / "dest" / "DEPLOYED_FROM"
+    assert not stamp.exists()
+    r = _run_script(clone, tmp_path=tmp_path, PATH=_fake_root_path(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert stamp.exists(), r.stdout
+    # First field is the commit, as every existing reader (`head -1`) expects.
+    assert stamp.read_text().split()[0] == _head(clone)
+    assert "adopted" in stamp.read_text()
+    calls = (tmp_path / "calls.log").read_text()
+    assert "chown _llama-mgr:_llama-mgr" in calls
+    # The files did not change, so the running manager is already what the
+    # stamp names: restarting it would only interrupt inference.
+    assert "systemctl" not in calls
+
+
+def test_stamping_a_matching_host_still_needs_root(tmp_path):
+    clone = _clone(tmp_path)
+    _deploy_everything(clone, tmp_path)
+    r = _run_script(clone, tmp_path=tmp_path)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "needs root" in r.stdout
+    assert not (tmp_path / "dest" / "DEPLOYED_FROM").exists()
+
+
+def test_an_existing_stamp_is_left_alone_when_nothing_drifted(tmp_path):
+    clone = _clone(tmp_path)
+    _deploy_everything(clone, tmp_path)
+    stamp = tmp_path / "dest" / "DEPLOYED_FROM"
+    stamp.write_text("abc1234  deployed 2026-01-01T00:00:00Z from /x\n")
+    before = stamp.read_bytes()
+    r = _run_script(clone, tmp_path=tmp_path, PATH=_fake_root_path(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert stamp.read_bytes() == before
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_check_never_writes_a_stamp_but_says_how_to_get_one(tmp_path):
+    clone = _clone(tmp_path)
+    _deploy_everything(clone, tmp_path)
+    r = _run_script(clone, "--check", tmp_path=tmp_path, PATH=_fake_root_path(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (tmp_path / "dest" / "DEPLOYED_FROM").exists()
+    assert "sudo" in r.stdout and "stamp" in r.stdout

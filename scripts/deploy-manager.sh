@@ -273,6 +273,28 @@ if ! PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$REPO" "$PY" \
 fi
 if [ "$drift" -eq 0 ]; then
   echo "Everything deployed matches $HEAD_SHA."
+  # A host can match with no stamp at all: the manager was copied over (a
+  # move to a new machine) rather than deployed. Exiting here unconditionally
+  # meant no run could ever write one. The drift report above has just proved
+  # every deployed file equals this checkout, and a deploy run has already
+  # refused uncommitted changes, so the checkout is HEAD: stamp it as
+  # adopted. No restart: nothing on disk changed. The stamp records what is
+  # installed, not what the running process loaded -- the same as a normal
+  # deploy whose restart fails. An existing stamp is left alone.
+  if [ ! -e "$STAMP" ]; then
+    if [ "$CHECK_ONLY" -eq 1 ]; then
+      echo "No provenance stamp: run sudo $0 to stamp it (no restart)."
+      exit 0
+    fi
+    if [ "$(id -u)" -ne 0 ]; then
+      echo "Writing the provenance stamp needs root. Re-run: sudo $0"
+      exit 1
+    fi
+    printf '%s  adopted %s from %s (deployed files already matched; not restarted)\n' \
+      "$HEAD_SHA" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$REPO" > "$STAMP"
+    chmod 644 "$STAMP"; chown "$OWNER:$OWNER" "$STAMP"
+    echo "  stamped $STAMP"
+  fi
   exit 0
 fi
 if [ "$CHECK_ONLY" -eq 1 ]; then

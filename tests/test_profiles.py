@@ -256,6 +256,7 @@ def test_a_section_must_be_a_configured_slot():
 @pytest.mark.parametrize("flag", [
     "--model", "-m", "--ctx-size", "-c", "--n-gpu-layers", "--gpu-layers", "-ngl",
     "--host", "--port", "--device", "-dev", "--parallel", "-np", "--cache-ram", "-cram",
+    "--slot-prompt-similarity", "-sps",
     "--temp", "--temperature", "--top-k", "--top-p", "--min-p",
     "--presence-penalty", "--frequency-penalty", "--repeat-penalty",
     "--ctx-size=4096",

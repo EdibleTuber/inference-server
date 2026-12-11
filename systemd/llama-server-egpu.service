@@ -53,6 +53,11 @@ Group=_llama
 # unit. See config/llama-server-egpu.env's CUDA_VISIBLE_DEVICES comment.
 Environment=DEVICE=CUDA0
 
+# Huge pages for malloc and a hard RAM cap: same values and reasons as
+# systemd/llama-server.service.
+Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1
+MemoryMax=48G
+
 # The generated model env file: rewritten whole by the manager on every
 # swap from this slot's section of the model's profile. Loaded BEFORE the
 # static env file below, so a stray HOST/PORT/DEVICE in it can never move
@@ -69,6 +74,9 @@ EnvironmentFile=/etc/llama/llama-server-egpu.env
 #   b11136 that --ctx-size 8192 --parallel 2 yields "n_slots = 2,
 #   n_ctx_slot = 4096". This slot serves PARE, one conversation at a time,
 #   and wants the whole window.
+# --cache-ram 40960 --slot-prompt-similarity 0.5: the host-RAM prompt cache,
+#   as on the main slot (see that file). Replaying 8 interleaved subagents on
+#   this card took 1706 s with the cache off and 567 s with it on.
 # $MODEL_ARGS: the whole per-model argument list, rendered by the manager
 #   from the model's profile on every swap. Deliberately NOT hardcoded here:
 #   this slot is swappable too, and settings tuned for one model are wrong
@@ -79,7 +87,8 @@ ExecStart=/opt/llama/bin/llama-server \
     --port ${PORT} \
     --device ${DEVICE} \
     --parallel 1 \
-    --cache-ram 0 \
+    --cache-ram 40960 \
+    --slot-prompt-similarity 0.5 \
     $MODEL_ARGS
 
 # Auto-restart on crash with delay to prevent loops.

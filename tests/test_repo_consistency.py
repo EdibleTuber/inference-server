@@ -123,3 +123,15 @@ def test_no_setting_line_in_the_template_carries_a_trailing_comment():
         if m and "#" in m.group(2):
             bad.append(f"{n}: {line}")
     assert bad == []
+
+def test_setup_grants_every_group_membership_doctor_checks():
+    # doctor.sh failed check 1 on a freshly installed host: it checks
+    # `id -nG _llama-mgr | grep -qw llama`, but setup.sh only ever added
+    # _llama to the llama group. Whatever doctor demands, setup must grant.
+    doctor = (REPO / "scripts/doctor.sh").read_text()
+    setup = (REPO / "scripts/setup.sh").read_text()
+    pairs = re.findall(r"id -nG ([\w-]+) .*?grep -qw ([\w-]+)", doctor)
+    assert pairs, "doctor.sh no longer checks any group: update this test"
+    for user, group in pairs:
+        assert re.search(rf"^\s*usermod -aG {re.escape(group)} {re.escape(user)}\b",
+                         setup, re.M), f"setup.sh never adds {user} to {group}"

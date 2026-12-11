@@ -152,8 +152,8 @@ n_gpu_layers = -1
 #
 # --ctx-checkpoints 4: cap context-checkpoint accumulation. The default of
 #   32 is too high here and grows unbounded (ggml-org/llama.cpp#23181), and
-#   --cache-ram 0 in the unit's ExecStart does NOT disable checkpoint
-#   creation, so the cap is doing real work.
+#   the unit's --cache-ram cap does NOT cover live checkpoints, which are
+#   created regardless, so the cap is doing real work.
 #
 #   CORRECTION (2026-12-02): the previous text here said "GPU-side" and
 #   warned that unbounded growth "can OOM the V100's VRAM". Checkpoints are

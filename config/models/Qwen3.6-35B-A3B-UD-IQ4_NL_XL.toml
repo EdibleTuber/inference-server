@@ -113,9 +113,9 @@ n_gpu_layers = -1
 #
 # --ctx-checkpoints 4: cap GPU-side context-checkpoint accumulation. The
 #   default of 32 is too high for this card and grows unbounded
-#   (ggml-org/llama.cpp#23181), and --cache-ram 0 in the unit's ExecStart
-#   does NOT disable checkpoint creation -- unbounded growth can OOM the
-#   P40's VRAM.
+#   (ggml-org/llama.cpp#23181), and the unit's --cache-ram cap does NOT
+#   cover live checkpoints, which are created regardless -- unbounded growth
+#   can OOM the P40's VRAM.
 #
 # --n-predict 32768: cap on generated tokens; carried over from the live
 #   sidecar.

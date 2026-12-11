@@ -86,3 +86,8 @@ min_p = 0.0
 presence_penalty = 0.0
 frequency_penalty = 0.0
 repeat_penalty = 1.0
+
+[slots.egpu.verified]
+date = "2026-12-11"
+llama_cpp_build = 13151
+llama_cpp_commit = "f7c9e791e"

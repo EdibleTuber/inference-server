@@ -1,0 +1,108 @@
+# config/models/Qwen4-35B-A3B-UD-IQ4_NL.toml
+# Profile for Qwen4-35B-A3B (unsloth UD-IQ4_NL, released 2026-12-03), a
+# candidate model for the `egpu` slot (Tesla P40). Needs llama.cpp build
+# 13151 or later: the qwen4 architecture is not in build 11136.
+#
+# This file is the roster entry for the model. `manager/profiles.py`
+# validates it; on every swap the manager renders its [slots.egpu] section
+# into the slot's generated model env file (/var/lib/llama-manager/egpu.env)
+# as the whole MODEL_ARGS line. Every model flag the slot runs comes from
+# this profile: a flag it does not mention is absent, never inherited from
+# the previous model.
+#
+# The GGUF is unsloth's two shards merged into one file with
+# `llama-gguf-split --merge` (b13151), because a profile names exactly one
+# <models_dir>/<name>.gguf. The merge printed "merged from 2 split with 912
+# tensors"; the shards are kept in llama-models/Qwen4-35B-A3B/UD-IQ4_NL/.
+#
+# Evaluated 2026-12-10 against Qwen3.6-35B-A3B and Flint v1.1 on this card
+# (opencode agent tasks: an inventory bug fix and an A* pathfinder with
+# terrain costs). At temp 1.0 it passed every hidden test in 15 of 15 runs,
+# with full thinking, effort "low" and thinking off. At temp 0.6 two of
+# three A* runs wrote no code at all: keep temp at 1.0. On the P40 it is
+# slower than Qwen3.6 (8-agent replay 609 s vs 514 s; single-prompt decode
+# ~36-39 tok/s vs ~54), because its sparse-attention fast path needs a
+# Turing or newer card (fattn.cu checks turing_mma_available) and the P40
+# takes the dense masked path. Its reason to exist here is built-in vision
+# and a better card later.
+#
+# The [slots.egpu.verified] table is written by scripts/onboard.py after a
+# successful trial load. Without it /swap refuses the model unless "trial"
+# is true; do not add one by hand.
+
+home = "egpu"
+
+[slots.egpu]
+# Context window size in tokens.
+#
+# The GGUF header gives 40 layers with full attention on every 4th (10 KV
+# layers), 2 KV heads x 256 dims. MEASURED on 2026-12-11 by a load on this
+# card (b13151, this exact flag set, -lv 4):
+#
+#   llama_kv_cache: size = 1360.00 MiB (131072 cells, 10 layers), q8_0
+#   llama_kv_cache: size =  340.00 MiB (131072 cells, 10 layers)  <- the
+#                   sparse-attention index cache, K only
+#   CUDA0 model buffer size = 19263.13 MiB
+#   common_params_fit_impl: projected to use 22071 MiB ... 22755 MiB free
+#   common_params_fit_impl: set ngl_per_device[0].(n_layer, n_part,
+#                           overflow_type)=(41, 2, ATTN)
+#   nvidia-smi after load: 21777 MiB
+#
+# So it does NOT fit whole: auto-fit leaves parts of 2 layers in system RAM
+# to keep its 1024 MiB margin. That is the configuration all the timings
+# above were measured with. f16 KV pushed 5 layers out and was 14% slower;
+# do not drop the q8_0 cache flags below without re-measuring.
+#
+# Separately, the 20B per-layer-embedding n-gram table (10986 MiB) is
+# always read from the mmapped file into a CPU buffer, by design of the
+# architecture, not by the fit. It shows in RSS as page cache (36.6 GiB
+# peak with the prompt cache, 6.2 GiB anonymous), which the unit's
+# MemoryMax reclaims before it kills.
+ctx_size = 131072
+
+# All layers requested; auto-fit decides the split described above.
+n_gpu_layers = -1
+
+# Extra llama-server flags, one token per list item, in order.
+#
+# --jinja: Jinja2 chat templates; required for tool calling.
+#
+# --ctx-checkpoints 4: cap context-checkpoint accumulation (default 32
+#   grows unbounded, ggml-org/llama.cpp#23181); the unit's --cache-ram cap
+#   does not cover live checkpoints.
+#
+# --n-predict 32768: cap on generated tokens.
+#
+# --cache-type-k/-v q8_0: see ctx_size.
+#
+# --mmproj, --mmproj-device none: image input. The projector is unsloth's
+#   mmproj-F16.gguf from the same repo, renamed to sit beside the weights;
+#   its clip.projector_type is qwen3vl_merger (logged at load), which this
+#   build's libmtmd supports. On the CPU because the card has no room:
+#   the encoder costs 248 MiB of CPU compute buffer and no VRAM. Checked
+#   2026-12-11: a 256x256 test image was described correctly in 67 tokens.
+#
+# Thinking is left at the template default (on, effort "high"). To turn it
+# off, use --reasoning off; this template rejects --reasoning-effort off
+# ("Conflicting thinking settings") and --reasoning-effort medium (it
+# accepts only xhigh, high, low and off). No MTP: the built-in MTP head
+# restores decode to ~55 tok/s but needs more VRAM, which pushes more
+# layers off the card and lost overall (765 s vs 609 s on the replay).
+flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
+         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+         "--mmproj", "/opt/llama/models/Qwen4-35B-A3B-mmproj-F16.gguf",
+         "--mmproj-device", "none"]
+
+# Sampling: every sampler llama.cpp applies, all keys required.
+#
+# The model card's recommendation: temp 1.0, top_p 0.95, top_k 20. min_p
+# 0.0 and no penalties, which is what the evaluation ran with. Keep temp
+# at 1.0 (see the header).
+[slots.egpu.sampling]
+temp = 1.0
+top_k = 20
+top_p = 0.95
+min_p = 0.0
+presence_penalty = 0.0
+frequency_penalty = 0.0
+repeat_penalty = 1.0

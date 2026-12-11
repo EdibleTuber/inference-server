@@ -1,0 +1,88 @@
+# config/models/flint-v1.1-UD-Q3_K_XL.toml
+# Profile for Flint v1.1 (RecursiveSI, released 2026-12-02; unsloth
+# UD-Q3_K_XL, 17.27 GiB), a candidate model for the `egpu` slot (Tesla
+# P40) and the second model family on this host. Needs llama.cpp build
+# 13151 or later: the flint architecture (llama.cpp #30928) is not in build
+# 11136.
+#
+# This file is the roster entry for the model. `manager/profiles.py`
+# validates it; on every swap the manager renders its [slots.egpu] section
+# into the slot's generated model env file (/var/lib/llama-manager/egpu.env)
+# as the whole MODEL_ARGS line. Every model flag the slot runs comes from
+# this profile: a flag it does not mention is absent, never inherited from
+# the previous model.
+#
+# 39.8B total / 2.5B active MoE. Evaluated 2026-12-10 against Qwen3.6 and
+# Qwen4 on this card (opencode agent tasks: an inventory bug fix and an A*
+# pathfinder with terrain costs). With thinking on, this Q3 file passed
+# every hidden test in 16 of 16 runs. It checks its own work far more than the Qwen
+# models (brute-force cross-checks, scratch scripts), so it is slower per
+# task: 3-12 minutes on the A* task when allowed to run python and clean
+# up, against ~4 for Qwen3.6. Give it shell permission for python and rm in
+# opencode, or it spends most of its time fighting the sandbox.
+#
+# Why Q3_K_XL and not Q4_K_XL: Q3 fits whole on the P40; Q4 (23.4 GiB) put
+# parts of 11 layers in system RAM and ran the 8-agent replay in 768 s
+# against 481 s for Q3, with no quality difference in the agent tasks.
+#
+# The [slots.egpu.verified] table is written by scripts/onboard.py after a
+# successful trial load. Without it /swap refuses the model unless "trial"
+# is true; do not add one by hand.
+
+home = "egpu"
+
+[slots.egpu]
+# Context window size in tokens.
+#
+# Sliding-window attention (window 513) on most layers, full attention on
+# every 4th: 14 full-attention KV layers plus a small SWA cache. MEASURED
+# on 2026-12-11 by a load on this card (b13151, this exact flag set, -lv 4):
+#
+#   common_params_fit_impl: projected to use 19747 MiB ... 22755 MiB free
+#   common_params_fit_impl: will leave 3007 >= 1024 MiB of free device
+#                           memory, no changes needed
+#   CUDA0 model buffer size = 17368.39 MiB
+#   llama_kv_cache: size = 1904.00 MiB (131072 cells, 14 layers), q8_0
+#   llama_kv_cache: size =   46.48 MiB (1280 cells, 35 layers), q8_0  <- SWA
+#   nvidia-smi after load: 19921 MiB
+#
+# "no changes needed" means every weight is on the card. There is ~3 GiB
+# of headroom left; a larger context is untested.
+ctx_size = 131072
+
+n_gpu_layers = -1
+
+# Extra llama-server flags, one token per list item, in order.
+#
+# --jinja: Jinja2 chat templates; required for tool calling. Flint's
+#   template uses GLM-4.5-style <tool_call> markup, which this build parses:
+#   tool calls from opencode round-tripped correctly in every eval run.
+#
+# --ctx-checkpoints 4: cap context-checkpoint accumulation (default 32
+#   grows unbounded, ggml-org/llama.cpp#23181); the unit's --cache-ram cap
+#   does not cover live checkpoints.
+#
+# --n-predict 32768: cap on generated tokens.
+#
+# --cache-type-k/-v q8_0: see ctx_size.
+#
+# Thinking: always on. The chat template has no switch (it reads no
+# enable_thinking), so --reasoning off does nothing. Do NOT add
+# --reasoning-budget 0, which does force it off: with it Flint failed the
+# A* cost test in 2 of 3 runs and spent 274 steps on the third.
+flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
+         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+
+# Sampling: every sampler llama.cpp applies, all keys required.
+#
+# The model card's recommendation: temp 1.0, top_p 0.95, top_k 20; min_p
+# 0.0 and no penalties, as evaluated. temp 0.6 calmed it on the easy task
+# but did not help on the harder one.
+[slots.egpu.sampling]
+temp = 1.0
+top_k = 20
+top_p = 0.95
+min_p = 0.0
+presence_penalty = 0.0
+frequency_penalty = 0.0
+repeat_penalty = 1.0

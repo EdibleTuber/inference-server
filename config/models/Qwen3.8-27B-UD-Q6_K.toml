@@ -137,9 +137,30 @@ home = "main"
 #
 # VERIFY AT EVERY CHANGE, because the failure is silent: the load log must say
 # `will leave N >= 1024 ... no changes needed` and must NOT contain
-# `cannot meet free memory target`, `CPU_Mapped model buffer`, or
-# `offloaded N/66` with N < 66.
-ctx_size = 237568
+# `cannot meet free memory target` or `offloaded N/66` with N < 66.
+#
+# CORRECTION (2026-12-12): an earlier version of this list also forbade
+# `CPU_Mapped model buffer`. That line is printed on every correct load: it is
+# token_embd (Q6_K, 5120 x 248320), which stays in host memory, and it read
+# 994.63 MiB on every passing load. When fit really moved layers it read
+# 1863.12 MiB alongside `offloaded 63/66`. Judge by the two lines above.
+#
+# 229376 since 2026-12-12, for "-ub", "1024" in `flags`. Everything above was
+# derived at the default micro-batch of 512. Micro-batch 1024 grows the CUDA
+# compute buffer (~1240 -> ~1552 MiB, llama-fit-params) and the MTP draft
+# context's with it, and at 237568 a real load with fit on came up short:
+# "cannot meet free memory target of 1024 MiB, need to reduce device memory by
+# 343 MiB" -> fit overrode n_gpu_layers = -1, loaded 64/66 layers, and
+# generation fell from 43 to 30 tok/s. llama-fit-params had said "no changes
+# needed": it cannot model --spec-type, so only a real load is evidence.
+# Real loads (b11136, fit on, -lv 4, this profile's flags + -ub 1024):
+#   229376  will leave 1048 >= 1024 MiB, no changes needed, 66/66
+#   225280  will leave 1232, 66/66        221184  will leave 1416, 66/66
+# and at -ub 2048: 212992 short by 367 MiB (63/66), 204800 leaves 1056.
+# The trade it buys, 8-agent replay (cachebench): 644.6 s at ub 512 vs
+# 608.6 s at ub 1024 (both measured --fit off at 237568, where it ran);
+# micro-batch speeds up prefill only, generation is unchanged.
+ctx_size = 229376
 
 # Number of model layers to offload to GPU. -1 = all; the V100 has 32494
 # MiB and the weights are ~20.5 GiB, so all layers fit.
@@ -254,7 +275,12 @@ flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
          "--spec-type", "draft-mtp", "--spec-draft-n-max", "1",
          "--mmproj", "/opt/llama/models/Qwen3.8-27B-mmproj-F16.gguf",
          "--mmproj-device", "none",
-         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+         "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+         "-ub", "1024"]
+# -ub 1024: physical micro-batch (default 512); see the ctx_size comment for
+#   what it costs in context and why. -b (logical batch, default 2048) needs
+#   no change: n_ubatch = min(n_batch, n_ubatch) (src/llama-context.cpp:248),
+#   so -b only has to be >= -ub, and the buffers sized by it are host-side.
 # "-lv", "4" was carried only for the E3/MAX trials, to make the KV and
 # recurrent allocation lines readable in the journal. It is dropped now that
 # the numbers are recorded below; restore it if the accounting is ever in
@@ -316,7 +342,7 @@ repeat_penalty = 1.0
 # produces them is scripts/ctx-depth-bench.py. Do not copy numbers from
 # either place into here -- a date plus a build is all that stays true.
 
-[slots.main.verified]
-date = "2026-12-02"
-llama_cpp_build = 11136
-llama_cpp_commit = "057494f93"
+# [slots.main.verified] deliberately absent: ctx_size and -ub changed on
+# 2026-12-12, so the 2026-12-02 pass no longer describes this configuration
+# and /swap must refuse it unless "trial" is true. scripts/onboard.py writes
+# the new block after a successful trial -- do not add one by hand.

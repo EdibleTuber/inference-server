@@ -23,6 +23,12 @@ context size, ctx is now pinned per profile in EXPECTED rather than as a
 single literal in the assertion. Each value is still a literal that a
 profile edit must deliberately update -- that is the point of this file.
 
+Changed on 2026-12-12, deliberately: main and egpu gained -ub 1024 (about
+6-7% off the 8-agent replay, prefill only), which costs context because fit
+keeps a 1024 MiB margin. Each ctx is the largest that real fit-on loads
+passed at -ub 1024: main 229376, egpu 155648. See those profiles' ctx_size
+comments for the load verdicts.
+
 The gguf files are stubbed in tmp: these tests check the profiles, not the
 host's models dir.
 """
@@ -44,20 +50,21 @@ COMMON = "--jinja --ctx-checkpoints 4 --n-predict 32768"
 EXPECTED = {
     "Qwen3.8-27B-UD-Q6_K": {
         "home": "main",
-        "ctx": 237568,
+        "ctx": 229376,
         "sampling": "--temp 1.0 --top-k 20 --top-p 0.95 --min-p 0.0 "
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
         "flags": COMMON + " --spec-type draft-mtp --spec-draft-n-max 1"
                  f" --mmproj {MODELS}/Qwen3.8-27B-mmproj-F16.gguf"
                  " --mmproj-device none"
-                 " --cache-type-k q8_0 --cache-type-v q8_0",
+                 " --cache-type-k q8_0 --cache-type-v q8_0"
+                 " -ub 1024",
     },
     "Qwen3.6-35B-A3B-UD-IQ4_NL_XL": {
         "home": "egpu",
-        "ctx": 163840,
+        "ctx": 155648,
         "sampling": "--temp 0.6 --top-k 20 --top-p 0.95 --min-p 0.05 "
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
-        "flags": COMMON,
+        "flags": COMMON + " -ub 1024",
     },
     "gemma-4-26b-a4b-it-q4_k_m": {
         "home": "egpu",

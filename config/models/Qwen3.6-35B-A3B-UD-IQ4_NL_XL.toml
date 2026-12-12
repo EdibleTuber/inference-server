@@ -91,7 +91,19 @@ home = "egpu"
 # the whole cache back to f16 on every call (fattn-common.cuh:1026-1042).
 # Generation is unaffected -- it takes the VEC kernel, which reads q8_0
 # natively. See docs/superpowers/specs/2026-12-02-context-expansion-design.md.
-ctx_size = 163840
+#
+# 155648 since 2026-12-12, for "-ub", "1024" in `flags`; the table above is
+# at the default micro-batch of 512. Micro-batch 1024 doubles the compute
+# buffer (661 -> 1322 MiB, llama-fit-params). Real loads with fit on
+# (b13151, -lv 4, this profile's flags + -ub 1024):
+#   163840  cannot meet the 1024 MiB target, short by 138 MiB
+#   155648  will leave 1061 >= 1024 MiB, no changes needed
+# The failing load still printed `offloaded 41/41 layers` while VRAM fell:
+# fit moves expert tensors, not layers, so the verdict line is the only
+# reliable signal on this MoE model. At -ub 2048 the limit is 131072
+# (139264 short by 98 MiB). The trade, 8-agent replay (cachebench): 509.0 s
+# at ub 512 vs 474.8 s at ub 1024; micro-batch speeds up prefill only.
+ctx_size = 155648
 
 # Number of model layers to offload to GPU. -1 = all.
 #
@@ -125,7 +137,9 @@ n_gpu_layers = -1
 # default verbosity of 3 drops them, so without it a trial proves nothing.
 # Level 4 is trace; level 5 adds per-node debug output that floods the
 # journal. It is deliberately absent in the serving configuration.
-flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768"]
+flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
+         "-ub", "1024"]
+# -ub 1024: physical micro-batch (default 512); see the ctx_size comment.
 
 # Sampling: every sampler llama.cpp applies, all keys required.
 #
@@ -147,12 +161,7 @@ presence_penalty = 0.0
 frequency_penalty = 0.0
 repeat_penalty = 1.0
 
-# [slots.egpu.verified] deliberately absent: ctx_size changed on 2026-12-02,
-# so the 2026-11-01 pass no longer describes this configuration and /swap must
-# refuse it unless "trial" is true. scripts/onboard.py writes the new block
-# after a successful trial -- do not add one by hand.
-
-[slots.egpu.verified]
-date = "2026-12-02"
-llama_cpp_build = 11136
-llama_cpp_commit = "057494f93"
+# [slots.egpu.verified] deliberately absent: ctx_size and -ub changed on
+# 2026-12-12, so the 2026-12-02 pass no longer describes this configuration
+# and /swap must refuse it unless "trial" is true. scripts/onboard.py writes
+# the new block after a successful trial -- do not add one by hand.

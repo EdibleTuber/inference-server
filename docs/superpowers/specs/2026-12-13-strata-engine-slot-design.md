@@ -176,11 +176,19 @@ unit is still loading, or a crash and systemd's `Restart=` reload. There,
 three failed probes at 15 s (`SUPERVISOR_FAILURES=3`) make a restart due in
 about 45 s, well inside a Strata load.
 
-Today that only logs "would restart" (`SUPERVISOR_RESTART=0`). Before it is
-ever turned on, the probe must classify a connection refused inside the
-loading grace as `PROBE_LOADING`, for both engines. That is a change in
-`SlotState.probe`, and its test must fail on today's code: a refused
-connection 10 s into the grace must not count as a failure.
+Today that only logs "would restart" (`SUPERVISOR_RESTART=0`). The fix is
+PR #31 (`fix/probe-asks-systemd`), separate from this branch and a
+prerequisite for it: a refused probe asks systemd about the slot's unit
+(`systemctl show`, read-only, no sudo) and classifies it in
+`manager/unit_state.py` `classify_refused`. `active/running` or `activating`
+is loading, still capped by the grace. `NRestarts` higher than at the last
+refused probe is failed. Anything else, or a failed read, is failed, as
+before. A blanket "refused is loading" rule was rejected: it would leave a
+dead llama-server uncounted for the whole 600 s grace. The systemd answer is
+engine-agnostic, so the slot does not need to know its engine to probe.
+
+The manager must keep D-Bus access to systemd for this, which the manager
+sandboxing follow-up (Sandboxing, the other units) has to preserve.
 
 ### 6. Model names and clients
 
@@ -342,8 +350,6 @@ Each must be shown failing against the code before its change.
 - Polkit instead of sudo for the manager's restarts, so the manager can be
   sandboxed fully (see Sandboxing, the other units).
 
-- Should the probe's loading-grace change (section 5) land in this branch, or
-  first as its own small PR? It touches the phase 5 state machine.
 - Inkling-2-Mini's DFlash2 drafter (552 MB) is not downloaded. With
   `--offline` Strata will not fetch it; fetching it is a separate, explicit
   step.

@@ -221,7 +221,8 @@ async def test_ensure_renders_the_section_for_the_target_slot(test_config, tmp_p
 
     name, env_text = swap.await_args.args
     assert name == "Mtp-Model-Q6"
-    assert env_text.splitlines()[1] == (
+    assert env_text.splitlines()[1] == "ENGINE=llama"
+    assert env_text.splitlines()[2] == (
         f"MODEL_ARGS=--model {config.models_dir}/Mtp-Model-Q6.gguf --ctx-size 65536 "
         "--n-gpu-layers 30 --temp 0.6 --top-k 20 --top-p 0.95 --min-p 0.05 "
         "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0 --jinja")

@@ -20,6 +20,7 @@ files, and load_profiles never raises.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import sys
@@ -61,11 +62,21 @@ RESERVED_FLAGS: frozenset[str] = _SLOT_OWNED_FLAGS | _RENDERER_FLAGS | _SAMPLING
 #: with LLAMA_ARG_ are rejected too: llama-server reads them as flags, which
 #: would let a profile set a flag MODEL_ARGS doesn't show.
 RESERVED_ENV: frozenset[str] = frozenset(
-    {"HOST", "PORT", "DEVICE", "CUDA_VISIBLE_DEVICES", "MODEL_ARGS"})
+    {"HOST", "PORT", "DEVICE", "CUDA_VISIBLE_DEVICES", "MODEL_ARGS",
+     # The dispatcher's inputs (scripts/slot-exec): the renderer writes ENGINE
+     # and STRATA_RUN_CONFIG, the unit sets the rest. A profile setting any
+     # of them could pick the binary or the config the slot execs.
+     "ENGINE", "STRATA_RUN_CONFIG", "STRATA_HOME", "STRATA_CONFIG_DIR", "LLAMA_SERVER"})
+
+#: The engines a profile may name. llama is the default when `engine` is absent.
+ENGINES: tuple[str, ...] = ("llama", "strata")
 
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]+\Z")
 _ENV_KEY_RE = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
+#: A Strata run-config name: a bare file name under STRATA_CONFIG_DIR. No
+#: '/', no leading '.', so a profile cannot point the slot at another path.
+_STRATA_CONFIG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json\Z")
 
 #: Characters that would inject extra arguments or extra env lines into the
 #: generated file: whitespace splits tokens, quotes and '$' escape, backtick
@@ -98,13 +109,33 @@ class SlotSection:
 
 
 @dataclass(frozen=True)
+class StrataVerified:
+    """The [slots.<slot>.verified] table of a Strata profile."""
+    date: str
+    strata_version: str
+    strata_commit: str
+
+
+@dataclass(frozen=True)
+class StrataSection:
+    """One [slots.<slot>] table of a Strata profile: the run config the
+    slot's Strata server loads, plus optional env. Context, sampling and
+    the rest live in that config, not here."""
+    slot: str
+    config: str                                    # bare name under STRATA_CONFIG_DIR
+    env: tuple[tuple[str, str], ...]               # sorted by key
+    verified: StrataVerified | None
+
+
+@dataclass(frozen=True)
 class Profile:
     """One model's profile, keyed section by section in file order."""
     name: str
     home: str
-    sections: Mapping[str, SlotSection]
+    sections: Mapping[str, SlotSection | StrataSection]
+    engine: str = "llama"
 
-    def section(self, slot: str) -> SlotSection | None:
+    def section(self, slot: str) -> SlotSection | StrataSection | None:
         return self.sections.get(slot)
 
     def verified_slots(self) -> tuple[str, ...]:
@@ -180,13 +211,79 @@ def _parse_verified(name: str, slot: str, value: object) -> Verified | None:
     return Verified(date, build, commit)
 
 
-def _parse_section(name: str, slot: str, slot_names: Collection[str], body: object) -> SlotSection:
+def _parse_env(name: str, where: str, body: dict) -> tuple[tuple[str, str], ...]:
+    """The optional per-model env table: KEY=VALUE lines in the generated file."""
+    if "env" not in body:
+        return ()
+    raw = body["env"]
+    if not isinstance(raw, dict):
+        raise ProfileError(f"{where}.env must be a table of KEY=VALUE strings, got {raw!r}")
+    for key, value in raw.items():
+        if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
+            raise ProfileError(f"{where}.env key {key!r} must match [A-Z_][A-Z0-9_]*")
+        if key in RESERVED_ENV:
+            raise ProfileError(f"{where}.env key '{key}' is reserved for the slot")
+        if key.startswith("LLAMA_ARG_"):
+            raise ProfileError(
+                f"{where}.env key '{key}' starts with LLAMA_ARG_, which llama-server "
+                f"reads as a flag MODEL_ARGS would not show")
+        _parse_token(name, f"{where}.env {key}", value)
+    return tuple(sorted(raw.items()))
+
+
+def _parse_strata_verified(name: str, slot: str, value: object) -> StrataVerified:
+    where = f"{name}: [slots.{slot}].verified"
+    if not isinstance(value, dict):
+        raise ProfileError(f"{where} must be a table, got {value!r}")
+    unknown = set(value) - {"date", "strata_version", "strata_commit"}
+    if unknown:
+        raise ProfileError(f"{where} has unknown key(s): {', '.join(sorted(unknown))}")
+    date = value.get("date")
+    if not isinstance(date, str) or not _DATE_RE.match(date):
+        raise ProfileError(f"{where}.date must be a YYYY-MM-DD string, got {date!r}")
+    for key in ("strata_version", "strata_commit"):
+        v = value.get(key)
+        if not isinstance(v, str) or v == "":
+            raise ProfileError(f"{where}.{key} must be a non-empty string, got {v!r}")
+    return StrataVerified(date, value["strata_version"], value["strata_commit"])
+
+
+def _check_slot(name: str, slot: str, slot_names: Collection[str], body: object) -> str:
     where = f"{name}: [slots.{slot}]"
     if slot not in slot_names:
         raise ProfileError(
             f"{where} is not a configured slot (configured: {', '.join(sorted(slot_names))})")
     if not isinstance(body, dict):
         raise ProfileError(f"{where} must be a table, got {body!r}")
+    return where
+
+
+def _parse_strata_section(name: str, slot: str, slot_names: Collection[str],
+                          body: object) -> StrataSection:
+    where = _check_slot(name, slot, slot_names, body)
+    unknown = set(body) - {"config", "env", "verified"}
+    if unknown:
+        raise ProfileError(
+            f"{where} has key(s) a strata profile does not take: {', '.join(sorted(unknown))} "
+            f"(context, sampling and flags live in the Strata run config)")
+    if "config" not in body:
+        raise ProfileError(f"{where} is missing required key 'config'")
+    config = body["config"]
+    if not isinstance(config, str) or not _STRATA_CONFIG_RE.match(config):
+        raise ProfileError(
+            f"{where}.config must be a bare <name>.json file name under STRATA_CONFIG_DIR, "
+            f"got {config!r}")
+    return StrataSection(
+        slot=slot,
+        config=config,
+        env=_parse_env(name, where, body),
+        verified=(_parse_strata_verified(name, slot, body["verified"])
+                  if "verified" in body else None),
+    )
+
+
+def _parse_section(name: str, slot: str, slot_names: Collection[str], body: object) -> SlotSection:
+    where = _check_slot(name, slot, slot_names, body)
 
     unknown = set(body) - {"ctx_size", "n_gpu_layers", "flags", "sampling", "env", "verified"}
     if unknown:
@@ -251,23 +348,7 @@ def _parse_section(name: str, slot: str, slot_names: Collection[str], body: obje
                 raise ProfileError(f"{where}.sampling.top_k must be at least 0, got {value}")
     sampling_pairs = tuple((key, sampling[key]) for key in SAMPLING_KEYS)
 
-    # Optional per-model env vars: KEY=VALUE lines in the generated file.
-    env: tuple[tuple[str, str], ...] = ()
-    if "env" in body:
-        raw = body["env"]
-        if not isinstance(raw, dict):
-            raise ProfileError(f"{where}.env must be a table of KEY=VALUE strings, got {raw!r}")
-        for key, value in raw.items():
-            if not isinstance(key, str) or not _ENV_KEY_RE.match(key):
-                raise ProfileError(f"{where}.env key {key!r} must match [A-Z_][A-Z0-9_]*")
-            if key in RESERVED_ENV:
-                raise ProfileError(f"{where}.env key '{key}' is reserved for the slot")
-            if key.startswith("LLAMA_ARG_"):
-                raise ProfileError(
-                    f"{where}.env key '{key}' starts with LLAMA_ARG_, which llama-server "
-                    f"reads as a flag MODEL_ARGS would not show")
-            _parse_token(name, f"{where}.env {key}", value)
-        env = tuple(sorted(raw.items()))
+    env = _parse_env(name, where, body)
 
     return SlotSection(
         slot=slot,
@@ -292,9 +373,13 @@ def parse_profile(name: str, data: dict, slot_names: Collection[str]) -> Profile
     if not isinstance(data, dict):
         raise ProfileError(f"{name}: profile must be a table, got {data!r}")
 
-    unknown = set(data) - {"home", "slots"}
+    unknown = set(data) - {"engine", "home", "slots"}
     if unknown:
         raise ProfileError(f"{name} has unknown top-level key(s): {', '.join(sorted(unknown))}")
+    engine = data.get("engine", "llama")
+    if not isinstance(engine, str) or engine not in ENGINES:
+        raise ProfileError(
+            f"{name}.engine must be one of {', '.join(ENGINES)}, got {engine!r}")
     if "home" not in data:
         raise ProfileError(f"{name} is missing required key 'home'")
     home = data["home"]
@@ -306,26 +391,61 @@ def parse_profile(name: str, data: dict, slot_names: Collection[str]) -> Profile
     if not isinstance(slots, dict) or not slots:
         raise ProfileError(f"{name}.slots must be a non-empty table, got {slots!r}")
 
-    sections: dict[str, SlotSection] = {}
+    parse_section = _parse_strata_section if engine == "strata" else _parse_section
+    sections: dict[str, SlotSection | StrataSection] = {}
     for slot, body in slots.items():
-        sections[slot] = _parse_section(name, slot, slot_names, body)
+        sections[slot] = parse_section(name, slot, slot_names, body)
 
     if home not in sections:
         raise ProfileError(
             f"{name}.home must name one of the [slots.*] sections; home is '{home}', "
             f"sections are {', '.join(sections)}")
 
-    return Profile(name=name, home=home, sections=sections)
+    return Profile(name=name, home=home, sections=sections, engine=engine)
 
 
 # ---------------------------------------------------------------------------
 # load_profile / load_profiles: file access, nothing else
 # ---------------------------------------------------------------------------
 
-def load_profile(path: str, slot_names: Collection[str], models_dir: str) -> Profile:
+def _check_strata_config(profile: Profile, strata_config_dir: str | None) -> None:
+    """Every Strata section's run config must exist, be a JSON object, and
+    name this model: its model_name or one of its aliases equals the profile
+    name under match_key. The probe takes loaded_model from Strata's
+    /v1/models, whose id is the config's model_name; a mismatch would make
+    every swap look like the wrong model loaded."""
+    if strata_config_dir is None:
+        raise ProfileError(
+            f"{profile.name}: a strata profile needs STRATA_CONFIG_DIR, which is not set")
+    want = match_key(profile.name)
+    for section in profile.sections.values():
+        path = Path(strata_config_dir) / section.config
+        where = f"{profile.name}: [slots.{section.slot}].config {path}"
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ProfileError(f"{where} cannot be read as JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ProfileError(f"{where} must hold a JSON object")
+        model_name, aliases = data.get("model_name"), data.get("aliases", [])
+        if not isinstance(model_name, str) or not model_name:
+            raise ProfileError(f"{where} has no string model_name")
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            raise ProfileError(f"{where} aliases must be a list of strings")
+        names = [model_name, *aliases]
+        if want not in {match_key(n) for n in names}:
+            raise ProfileError(
+                f"{where} serves {model_name!r} (aliases: {aliases}), not {profile.name!r}; "
+                f"its model_name or an alias must match the profile name")
+
+
+def load_profile(path: str, slot_names: Collection[str], models_dir: str,
+                 strata_config_dir: str | None = None) -> Profile:
     """Load and validate one profile file; name is the file stem.
 
-    Also requires <models_dir>/<name>.gguf to exist with a size above 0.
+    A llama profile also requires <models_dir>/<name>.gguf to exist with a
+    size above 0; a strata profile instead requires each section's run
+    config under strata_config_dir to exist and name this model.
     """
     file = Path(path)
     name = file.stem
@@ -335,6 +455,9 @@ def load_profile(path: str, slot_names: Collection[str], models_dir: str) -> Pro
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ProfileError(f"{name}: cannot read profile file {path}: {exc}") from exc
     profile = parse_profile(name, data, slot_names)
+    if profile.engine == "strata":
+        _check_strata_config(profile, strata_config_dir)
+        return profile
     gguf = Path(models_dir) / f"{name}.gguf"
     if not gguf.is_file() or gguf.stat().st_size <= 0:
         raise ProfileError(f"{name}: model file {gguf} is missing or empty; a profile is "
@@ -342,7 +465,8 @@ def load_profile(path: str, slot_names: Collection[str], models_dir: str) -> Pro
     return profile
 
 
-def load_profiles(profiles_dir: str, slot_names: Collection[str], models_dir: str) -> ProfileSet:
+def load_profiles(profiles_dir: str, slot_names: Collection[str], models_dir: str,
+                  strata_config_dir: str | None = None) -> ProfileSet:
     """Load every *.toml in profiles_dir. Never raises: a bad file goes into
     ProfileSet.errors keyed by its stem, and a missing directory sets
     errors[profiles_dir]."""
@@ -355,7 +479,7 @@ def load_profiles(profiles_dir: str, slot_names: Collection[str], models_dir: st
         return ProfileSet(profiles, errors)
     for file in sorted(pdir.glob("*.toml")):
         try:
-            profile = load_profile(str(file), slot_names, models_dir)
+            profile = load_profile(str(file), slot_names, models_dir, strata_config_dir)
         except ProfileError as exc:
             errors[file.stem] = str(exc)
             continue
@@ -386,9 +510,19 @@ def load_profiles(profiles_dir: str, slot_names: Collection[str], models_dir: st
 # render_model_env (Q32: the whole file is rendered, nothing carries over)
 # ---------------------------------------------------------------------------
 
-def render_model_env(profile: Profile, section: SlotSection, models_dir: str) -> str:
-    """Render the slot's generated model env file: a header comment, the whole
-    MODEL_ARGS line, and one line per env entry. Ends with a newline."""
+def render_model_env(profile: Profile, section: SlotSection | StrataSection,
+                     models_dir: str) -> str:
+    """Render the slot's generated model env file: a header comment, the
+    ENGINE line the unit's dispatcher (scripts/slot-exec) reads, then for
+    llama the whole MODEL_ARGS line and for strata the run-config name, and
+    one line per env entry. Ends with a newline. The whole file is rewritten
+    on every swap, so an ENGINE value cannot outlive its profile."""
+    header = (f"# Generated by llama-manager from profile {profile.name} [slots.{section.slot}]. "
+              f"Every swap rewrites this file; do not edit.")
+    if isinstance(section, StrataSection):
+        lines = [header, "ENGINE=strata", f"STRATA_RUN_CONFIG={section.config}"]
+        lines.extend(f"{key}={value}" for key, value in section.env)
+        return "\n".join(lines) + "\n"
     tokens = [
         "--model", f"{models_dir}/{profile.name}.gguf",
         "--ctx-size", str(section.ctx_size),
@@ -398,11 +532,7 @@ def render_model_env(profile: Profile, section: SlotSection, models_dir: str) ->
         tokens.append(f"--{key.replace('_', '-')}")
         tokens.append(repr(value) if isinstance(value, float) else str(value))
     tokens.extend(section.flags)
-    lines = [
-        f"# Generated by llama-manager from profile {profile.name} [slots.{section.slot}]. "
-        f"Every swap rewrites this file; do not edit.",
-        "MODEL_ARGS=" + " ".join(tokens),
-    ]
+    lines = [header, "ENGINE=llama", "MODEL_ARGS=" + " ".join(tokens)]
     for key, value in section.env:
         lines.append(f"{key}={value}")
     return "\n".join(lines) + "\n"
@@ -422,6 +552,8 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("profiles_dir")
     check.add_argument("--slots", required=True, help="comma-separated slot names")
     check.add_argument("--models-dir", required=True, help="directory holding the gguf files")
+    check.add_argument("--strata-config-dir", default=None,
+                       help="directory holding Strata run configs (needed for strata profiles)")
 
     render = sub.add_parser("render", help="render one slot's model env file")
     render.add_argument("profiles_dir")
@@ -429,6 +561,8 @@ def _build_parser() -> argparse.ArgumentParser:
     render.add_argument("slot")
     render.add_argument("--slots", required=True, help="comma-separated slot names")
     render.add_argument("--models-dir", required=True, help="directory holding the gguf files")
+    render.add_argument("--strata-config-dir", default=None,
+                        help="directory holding Strata run configs (needed for strata profiles)")
 
     return parser
 
@@ -436,7 +570,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     slot_names = [slot for slot in args.slots.split(",") if slot]
-    ps = load_profiles(args.profiles_dir, slot_names, args.models_dir)
+    ps = load_profiles(args.profiles_dir, slot_names, args.models_dir, args.strata_config_dir)
 
     if args.command == "check":
         for stem in sorted(ps.errors):

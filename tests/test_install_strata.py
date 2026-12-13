@@ -122,6 +122,22 @@ def test_an_identical_reinstall_is_refused(tmp_path, checkout):
     assert len(_installs(tmp_path / "opt-strata", _git(src, "rev-parse", "HEAD"))) == 1
 
 
+def test_the_same_build_from_another_path_is_still_the_same_install(tmp_path, checkout):
+    """The build id names the build, not where its files sat: the same
+    commit and the same outputs, from a copied checkout and a reader passed
+    by another path, are already installed (exit 3), not a second tree."""
+    import shutil
+    src, reader = checkout
+    assert _run(tmp_path, src, reader).returncode == 0
+    moved = tmp_path / "elsewhere" / "strata-copy"
+    shutil.copytree(src, moved, symlinks=True)
+    other_reader = tmp_path / "elsewhere" / "reader-copy"
+    shutil.copy2(reader, other_reader)
+    r = _run(tmp_path, moved, other_reader)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert len(_installs(tmp_path / "opt-strata", _git(src, "rev-parse", "HEAD"))) == 1
+
+
 @pytest.mark.parametrize("which", ["engine", "build.json", "reader", "inkling", "inkling-build.json"])
 def test_a_rebuild_of_the_same_commit_installs_beside_the_old_tree(tmp_path, checkout, which):
     """An install is never changed in place: a new build of the same commit

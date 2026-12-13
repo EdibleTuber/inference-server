@@ -69,11 +69,12 @@ done
   die 4 "the engines and the reader must be executable"
 
 # The build id, named only after every build output has been checked: a missing
-# one is refused before any tree exists. sha256sum hashes each output and names
-# it on its own line, so the digest over that list commits to each output
-# separately rather than to their concatenated bytes.
+# one is refused before any tree exists. It is a digest over the five outputs'
+# own digests, one per line in a fixed order -- so it commits to each output
+# separately, and only to their contents: the same build from another checkout
+# path, or a reader passed by another path, is the same install.
 BUILD_ID="$(sha256sum "$ENGINE" "$BUILD_JSON" "$READER" "$INKLING" "$INKLING_BUILD_JSON" |
-  sha256sum)"
+  cut -d' ' -f1 | sha256sum)"
 BUILD_ID="${BUILD_ID:0:12}"
 NAME="$COMMIT-$BUILD_ID"
 DEST="$ROOT/$NAME"

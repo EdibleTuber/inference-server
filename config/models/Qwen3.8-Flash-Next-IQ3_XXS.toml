@@ -14,9 +14,12 @@
 # benchmarks". It replaces Qwen3.8-27B as the main slot's default.
 #
 # Everything model-specific -- context (262144), the int8 KV cache, the
-# drafters (DFlash2 plus MTP, --spec 4), the expert cache and the paths --
-# lives in the run config named below (config/strata/, deployed to
-# /etc/llama/strata/). Its model_name, qwen3.8-flash-next-iq3_xxs, is this
+# expert cache and the paths -- lives in the run config named below
+# (config/strata/, deployed to /etc/llama/strata/). Drafting is not: Strata's
+# server picks it at every start (serve/server.py engine_args, drafting.apply)
+# and here replaces the config's --mtp and --spec 4 with DFlash2 alone,
+# --spec 6, from /mnt/secondary/strata-data/dflash2 -- checked 2026-12-13 by
+# building the args from this config, which matched the running engine's. Its model_name, qwen3.8-flash-next-iq3_xxs, is this
 # profile's name under case-insensitive matching, as the manager requires.
 #
 # Text only: no image input (Strata reports input modalities ["text"]).

@@ -72,11 +72,19 @@ for the same reason (guessing a slot is what used to evict main).
 queue, or its loaded model when none is queued. Routing compares M to the planned model,
 not to `loaded_model`:
 - M is the planned model: queue the request alone (it will run after the pending swap).
-- M is not: queue a swap to M, then the request, back to back.
+- M is not, and this slot may swap for M under the checks above (D1/D2: it is M's home
+  slot, it has `SLOT_<NAME>_AUTO_SWAP=1`, the (M, slot) pair is verified): queue a swap to
+  M, then the request, back to back. A swap back is decided by exactly those checks, the
+  same ones a fresh auto-swap is decided by -- a request never queues a swap to a pair no
+  `/swap` would accept (I5, D9).
+- M is not, and this slot may not swap for M: queue the request alone, with no swap and
+  not as a dependent of the swap already planned, and let the last guard answer it at
+  dequeue (409 `model_not_loaded`, or the answer of a swap that lands first).
 
 Without this, a request for the old model that arrives after a swap-away was queued is
 routed (its model is still loaded), sits behind the swap, and is refused at dequeue with
-409 (`app.py:833-838`). With it, that request queues its own swap back.
+409 (`app.py:833-838`). With it, that request queues its own swap back -- when the checks
+above allow that swap; when they do not it is refused as it was before this decision.
 
 The planned model counts the swap the consumer is **running**, too: once dequeued it is no
 longer in the queue and `loaded_model` still names the old model until it lands. So the
@@ -90,7 +98,9 @@ request for the old model arriving during a swap away gets 503 instead of queuei
 swap back (found by running the tests against a reference implementation). The exemption
 is for **queued** requests only: `count_tokens` goes through the same validator
 (`app.py:1838`) but calls the backend itself and never queues, so it keeps today's checks
-and never auto-swaps.
+and never auto-swaps. It covers only a request the swap back is allowed for (D3): a request
+for a model this slot may not swap for keeps today's health check, because no pair is being
+queued behind it.
 
 **D4. Deciding and queueing are one step.** Nothing may run between reading the planned
 model and putting both items in the queue, or two requests for different models can each

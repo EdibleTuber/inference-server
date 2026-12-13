@@ -1050,18 +1050,18 @@ async def _swap_is_abandoned(slot_name: str, item: dict) -> bool:
     dependents: list = item.get("dependents") or []
     if not dependents:
         return False
+    # The loop walks the live list, and every `_client_is_gone` below awaits.
+    # While those checks run this swap is still the slot's running_swap, so a
+    # request for its model can join it and append itself to the same list
+    # (design D3); a list iterator visits what was appended during iteration,
+    # so that newcomer is checked and the swap is not skipped. That is the
+    # guard, and it is why there is no re-read of the record afterwards: the
+    # record is one list object (`setdefault` never replaces it), so re-reading
+    # it can only return the same object already being walked.
     for dependent in dependents:
         request = dependent.get("request") if isinstance(dependent, dict) else None
         if request is None or not await _client_is_gone(slot_name, request):
             return False
-    # Every check above awaited, and while they ran this swap was still the
-    # slot's running_swap -- a request for its model could have joined it and
-    # recorded itself as a dependent (design D3). Re-read the record with no
-    # await between reading it and answering: a different or longer list means
-    # someone started waiting, and skipping would answer that request 409.
-    live = item.get("dependents")
-    if live is not dependents or len(live) != len(dependents):
-        return False
     return True
 
 
@@ -1304,7 +1304,8 @@ async def _validate_and_route(
         ), None
 
     slot = server.slots[slot_name]
-    if queued and slot.auto_swap and not same_model(model_name, slot.planned_model):
+    if (queued and slot.auto_swap and not same_model(model_name, slot.planned_model)
+            and _auto_swap_target(server, model_name) == slot_name):
         # Design D3a: this slot is headed to another model, so the request is
         # not what the slot serves when it reaches -- it needs a swap of its
         # own, and _route_and_wait queues that pair. Skip the health checks:
@@ -1312,6 +1313,16 @@ async def _validate_and_route(
         # refuse the very request the swap back is for (the exemption is for
         # queued requests only -- count_tokens never queues, so it never gets
         # here with queued=True).
+        #
+        # It applies only to a request that pair can actually be queued for:
+        # the same D1/D2/verified checks a fresh auto-swap gets decide it
+        # (spec D3), so the exemption requires _auto_swap_target to name this
+        # slot. A model this slot may not swap for -- an unverified pair left
+        # by a trial /swap, a model whose home is another slot -- keeps
+        # today's health checks here and today's routing below, which answers
+        # it 409 rather than loading it by a chat request (I5, D2, D9).
+        # _auto_swap_target is synchronous, so this is still one step with the
+        # queueing in _route_and_wait (D4).
         return None, slot_name
     if not slot.healthy and same_model(model_name, slot.loaded_model):
         # Model IS loaded on this slot but the slot is unhealthy. Our view
@@ -1423,7 +1434,10 @@ async def _route_and_wait(
     On a slot that opted into auto-swap, a model loaded nowhere is not a 409:
     the request is queued on its home slot behind a swap to it (design D3),
     and a request whose model is not the one that slot is headed to queues a
-    swap back. The decision and the queueing are one synchronous step
+    swap back -- but only when _auto_swap_target names this slot for that model,
+    the same checks a fresh auto-swap gets, because a swap back is a swap; a
+    request this slot may not swap for is queued alone and answered from the
+    queue. The decision and the queueing are one synchronous step
     (design D4): nothing may run between reading the slot's plan and the
     queue holding both items, or two requests can plan against the same state
     and interleave. A request that joins a swap already planned is recorded on
@@ -1462,6 +1476,12 @@ async def _route_and_wait(
         # _request_swap_item and enqueue_all are all plain synchronous calls.
         model_name = body["model"]
         planned = slot.planned_swap()
+        # A swap *back* is a swap: the same D1/D2/verified checks a fresh
+        # auto-swap gets decide it, so this slot may pair a request with a
+        # swap to its model only when _auto_swap_target names this slot
+        # (spec D3). Synchronous, and nothing awaits between here and the
+        # enqueue below (D4).
+        swap_here = _auto_swap_target(server, model_name) == slot_name
         joined: dict | None = None
         if same_model(model_name, slot.planned_model):
             # The slot already ends on this model -- its loaded one, or the
@@ -1475,11 +1495,23 @@ async def _route_and_wait(
             item["after_swap"] = planned
             joined = planned
             batch = [item]
-        else:
+        elif swap_here:
             swap_item = _request_swap_item(model_name, record)
             swap_item["dependents"] = [item]
             item["after_swap"] = swap_item
             batch = [swap_item, item]
+        else:
+            # This slot may not swap for this model: _auto_swap_target names
+            # another slot or none (an unverified pair left by a trial /swap,
+            # a model whose home is elsewhere), and a chat request must never
+            # load such a pair (I5, D2, D9). Queue the request alone -- no
+            # swap, not a dependent of the swap already planned (that swap is
+            # for another model and keeping it alive is not this request's
+            # business) -- so it waits its turn and is answered from the queue
+            # the way it was before auto-swap: today's 409 model_not_loaded at
+            # dequeue (D5), or its own swap's answer if one lands first.
+            item["after_swap"] = None
+            batch = [item]
         try:
             # All of the batch or none of it: a queue that cannot take both
             # refuses both and strands no swap (D4). Nothing is recorded on

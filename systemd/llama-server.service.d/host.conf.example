@@ -14,6 +14,12 @@
 [Service]
 DeviceAllow=/dev/nvidia0 rw
 
+# The folders the slot reads models from, under the mounts the unit hides
+# (TemporaryFileSystem=/mnt /media /srv). Read-only, and nothing else of
+# the disk: every file the engine can open is one a request could ask it
+# to read as an image. /opt/llama/models is a symlink to the first.
+BindReadOnlyPaths=/mnt/secondary/llama-models /mnt/secondary/strata-data
+
 # NUMA: keep the engine and its memory on the card's socket. The V100 is on
 # node 0 here; the measured runs (2026-12-12/13) pinned to it.
 # CPUAffinity= takes the node's CPUs: lscpu | grep "NUMA node0"

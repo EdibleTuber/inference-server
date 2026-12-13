@@ -137,13 +137,19 @@ IPAddressDeny=any
 IPAddressAllow=localhost
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
-# Filesystem: the whole OS, /opt (engines) and the model files read-only;
-# /home, /root and /run/user hidden; a private /tmp. The only writable path
-# is this slot's StateDirectory (/var/lib/llama-main, owned by _llama): logs,
-# Strata's per-user state and expert profile.
+# Filesystem: the whole OS and /opt (engines) read-only; /home, /root and
+# /run/user hidden; a private /tmp. The only writable path is this slot's
+# StateDirectory (/var/lib/llama-main, owned by _llama): logs, Strata's
+# per-user state and expert profile.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+# The data mounts are empty here: a request can name a local file as an
+# image and Strata opens whatever the slot can see (serve/server.py
+# Vision.load), so the slot sees only the model folders, bound back
+# read-only by the host drop-in (BindReadOnlyPaths=). Without the drop-in
+# the model does not load: it fails closed.
+TemporaryFileSystem=/mnt:ro /media:ro /srv:ro
 StateDirectory=llama-main
 UMask=0077
 

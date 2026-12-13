@@ -32,6 +32,7 @@ SANDBOX = {
     "ProtectSystem": "strict",
     "ProtectHome": "yes",
     "PrivateTmp": "yes",
+    "TemporaryFileSystem": "/mnt:ro /media:ro /srv:ro",
     "StateDirectory": "llama-main",
     "UMask": "0077",
     "DevicePolicy": "closed",
@@ -92,6 +93,43 @@ def test_the_host_dropin_template_names_one_card_and_the_numa_node():
     allows = [v for k, v in d if k == "DeviceAllow"]
     assert len(allows) == 1 and re.fullmatch(r"/dev/nvidia\d+ rw", allows[0])
     assert ("NUMAMask", "0") in d and ("NUMAPolicy", "preferred") in d
+
+
+HIDDEN = ("/mnt/", "/media/", "/srv/")
+
+
+def dropin_binds() -> list[str]:
+    return [p for k, v in service_directives(DROPIN.read_text()) if k == "BindReadOnlyPaths"
+            for p in v.split()]
+
+
+def test_the_dropin_binds_back_only_read_only_paths_under_the_hidden_mounts():
+    """BindPaths= would hand the slot a writable path; a bind outside the
+    hidden mounts adds nothing the slot could not already read."""
+    d = service_directives(DROPIN.read_text())
+    assert not [v for k, v in d if k == "BindPaths"]
+    binds = dropin_binds()
+    assert binds and all(p.startswith(HIDDEN) for p in binds), binds
+
+
+def test_every_hidden_path_a_run_config_reads_is_bound_back():
+    """A run config naming a file under /mnt that the drop-in does not bind
+    would fail inside the sandbox, after a swap; this catches it here."""
+    import json
+    binds = dropin_binds()
+    paths = []
+    for cfg in (REPO / "config" / "strata").glob("*.json"):
+        def walk(x):
+            if isinstance(x, str) and x.startswith(HIDDEN):
+                paths.append(x)
+            elif isinstance(x, list):
+                for y in x: walk(y)
+            elif isinstance(x, dict):
+                for y in x.values(): walk(y)
+        walk(json.loads(cfg.read_text()))
+    assert paths, "expected the run configs to read model data under /mnt"
+    unbound = [p for p in paths if not any(p == b or p.startswith(b + "/") for b in binds)]
+    assert unbound == []
 
 
 def test_execstart_is_the_dispatcher_alone():

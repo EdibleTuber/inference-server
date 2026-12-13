@@ -26,7 +26,7 @@ from tests.test_request_log import (
 )
 
 SWAP_KEYS = ["event", "id", "client", "user_agent", "slot", "model", "trial", "status",
-             "outcome", "duration_ms"]
+             "outcome", "duration_ms", "trigger", "request_id"]
 MSGS = [{"role": "user", "content": "hi"}]
 
 

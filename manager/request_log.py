@@ -340,8 +340,17 @@ def log_swap(
     status: int,
     outcome: str,
     duration_ms: int | None,
+    trigger: str = "admin",
+    request_id: str | None = None,
 ) -> None:
-    """Write the /swap line (same logger as the request lines). Never raises."""
+    """Write the /swap line (same logger as the request lines). Never raises.
+
+    `trigger` is what asked for the swap ("admin": the /swap endpoint,
+    "request": a chat request that queued it) and `request_id` the id of that
+    request, None for an admin swap (auto-swap design D8). The defaults are
+    the /swap endpoint's own answers, so a refusal or an already-loaded swap
+    needs nothing extra at its call site.
+    """
     if isinstance(user_agent, str):
         user_agent = user_agent[:USER_AGENT_MAX]
     _log_line(
@@ -356,6 +365,8 @@ def log_swap(
             "status": status,
             "outcome": outcome,
             "duration_ms": duration_ms,
+            "trigger": trigger,
+            "request_id": request_id,
         }
     )
 

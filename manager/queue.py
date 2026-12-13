@@ -51,6 +51,16 @@ class RequestQueue:
             return None
         return now - self._stamps[0]
 
+    def items(self) -> list:
+        """A snapshot of the queued items, in FIFO order, removing nothing.
+
+        asyncio.Queue offers no way to look at what it holds, and deciding a
+        swap (auto-swap design D3) means reading the queue without consuming
+        it, so this reads the deque behind it. A view only: nothing here
+        changes depth or the stamps, and drain() still removes everything.
+        """
+        return list(self._queue._queue)
+
     async def enqueue(self, item: Any) -> None:
         """Add a request to the back of the queue.
 
@@ -64,6 +74,25 @@ class RequestQueue:
         self._depth += 1
         # Stamp only on success: an item refused above leaves no stamp.
         self._stamps.append(time.monotonic())
+
+    def enqueue_all(self, items: list) -> None:
+        """Add every item, in the given order, or none of them.
+
+        Not async, deliberately: nothing may run between reading the queue's
+        plan and putting a swap and its request in (auto-swap design D4), so
+        this must not suspend -- put_nowait is enqueue's append without the
+        await. Room for the whole batch is checked first: a queue that cannot
+        take both refuses both, and leaves no stamp and no swap stranded with
+        no request behind it.
+        """
+        if self._depth + len(items) > self._max_size:
+            raise self.QueueFullError(
+                f"Queue is full ({self._depth}/{self._max_size})"
+            )
+        for item in items:
+            self._queue.put_nowait(item)
+            self._depth += 1
+            self._stamps.append(time.monotonic())
 
     async def dequeue(self) -> Any:
         """Remove and return the next request. Blocks until available."""

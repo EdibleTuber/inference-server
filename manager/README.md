@@ -16,7 +16,7 @@ The manager also exposes the Anthropic API — `POST /v1/messages` and `POST /v1
 
 ### 2. Model switching
 
-Chat requests never trigger a swap: a chat for a model that is loaded on no slot gets **409**, which tells the client to load it. Swaps happen only through `POST /swap`: the manager renders the model's profile (the TOML file under `config/models/`) into the slot's generated model env file, restarts the slot's llama-server via systemd, and waits for it to become healthy.
+Chat requests never trigger a swap except on a slot that opted into it (`SLOT_<NAME>_AUTO_SWAP=1`): with the setting off — the default — a chat for a model that is loaded on no slot gets **409**, which tells the client to load it. Deliberate swaps happen through `POST /swap`: the manager renders the model's profile (the TOML file under `config/models/`) into the slot's generated model env file, restarts the slot's llama-server via systemd, and waits for it to become healthy. On an auto-swap slot a request for a model loaded nowhere puts that same swap in the slot's queue and queues the request behind it, so the client waits through the load instead of being refused (README's "Auto-swap: a request that swaps its own slot"). A queued swap that records the requests waiting on it is skipped, outcome `skipped`, when the consumer reaches it and all of those clients have gone: nobody pays for a load nobody is waiting for.
 
 `/swap` returns **202** as soon as the swap has started; the work runs in a background task, so no client connection is held open for the duration. The caller polls `GET /status` (the slot's `swapping`, `loaded_model` and `healthy` fields) until the swap lands.
 
@@ -26,7 +26,7 @@ Every incoming request goes into a FIFO queue. A background task processes reque
 
 - llama-server (and the GPU) is never overloaded with concurrent inference
 - Requests are processed in the order they arrived
-- During a model swap, queued requests whose model stays loaded wait for the swap to finish (the readiness check holds the slot's swap lock) and are then processed as usual; a request whose model was swapped out gets the 409 a fresh request would
+- During a model swap, queued requests whose model stays loaded wait for the swap to finish (the readiness check holds the slot's swap lock) and are then processed as usual; a request whose model was swapped out gets the 409 a fresh request would, or — when the swap it was queued behind is the one that failed — 503 `swap_failed` naming that failure. On a slot with auto-swap on, a request may also be queued behind a swap the request itself caused.
 
 The queue has a configurable maximum depth (default: 20). Requests beyond the limit receive a 503 response with a `Retry-After` header.
 
@@ -87,7 +87,7 @@ Request arrives for model "Qwen3.6-35B-A3B-UD-IQ4_NL_XL" on slot "egpu"
 
 **Why rewrite a file and restart instead of a hot-reload API?** llama-server does not have a runtime model-swap API. The env file + systemd restart approach is the supported mechanism. The manager owns the generated model env file under `/var/lib/llama-manager` (the directory belongs to `_llama-mgr`), so it can rewrite it without elevated privileges; the static env file in `/etc/llama/` is never touched. The sudoers entry covers only the `systemctl restart` command — it cannot touch anything else.
 
-**What about queued requests for multiple models?** Every request is validated when it enqueues: a model with no profile gets 404 and a model loaded on no slot gets 409, so the queue only ever holds requests for models that are actually loaded. If a `POST /swap` swaps one of those models out while requests sit in the queue, the readiness check — which holds the slot's swap lock, so it sees the swap's final state — answers the affected requests with the 409 a fresh request would; everything else is served as usual.
+**What about queued requests for multiple models?** Every request is validated when it enqueues: a model with no profile gets 404, and on a slot with auto-swap off a model loaded on no slot gets 409, so the queue holds requests for models that are actually loaded — plus, on an auto-swap slot, a request queued behind the swap that is about to load the model it named. If a `POST /swap` swaps one of those models out while requests sit in the queue, the readiness check — which holds the slot's swap lock, so it sees the swap's final state — answers the affected requests with the 409 a fresh request would, or 503 `swap_failed` when the swap they were queued behind is the one that failed; everything else is served as usual.
 
 ---
 

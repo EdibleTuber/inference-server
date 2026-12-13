@@ -121,6 +121,7 @@ _KEYS_BEFORE = {
     "host", "port", "loaded_model", "healthy", "swapping", "last_swap_utc",
     "queue_depth", "queue_limit", "state", "in_flight", "in_flight_age_seconds",
     "oldest_queue_wait_seconds", "last_error", "last_swap", "supervisor", "models",
+    "planned_model",
 }
 
 

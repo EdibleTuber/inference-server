@@ -177,7 +177,7 @@ curl http://127.0.0.1:11434/v1/chat/completions \
 
 ### Switch to a different model
 
-Chat requests never trigger a swap: a request for a model that is not loaded on any slot gets **409**. Load it explicitly with `POST /swap`, naming the slot as `target`. Without a `target`, the model goes to its profile's `home` slot (every profile names exactly one). A swap is a FIFO item in that slot's queue: the call returns **202** as soon as the swap is queued, and the slot's consumer runs it after whatever is already ahead of it — requests in flight and queued on that slot run first, and requests queued behind the swap wait for it to finish (a large cold load takes 30 seconds to several minutes). It returns **200** only when nothing is ahead: the slot is idle (healthy, no request in flight, not mid-swap), its queue is empty, the model is already loaded, and no trial was requested. A queue at its limit refuses the swap **503** `queue_full`. Poll `GET /status` until the target slot's `swapping` is `false` and its `loaded_model` is the new model (`healthy` tells you whether it came up, `last_swap` what the latest finished swap ended with).
+Chat requests never trigger a swap unless the slot they would land on has opted into it (`SLOT_<NAME>_AUTO_SWAP=1`, "Auto-swap: a request that swaps its slot" below): with the setting off — the default for every slot — a request for a model that is not loaded on any slot gets **409**. Load it explicitly with `POST /swap`, naming the slot as `target`. Without a `target`, the model goes to its profile's `home` slot (every profile names exactly one). A swap is a FIFO item in that slot's queue: the call returns **202** as soon as the swap is queued, and the slot's consumer runs it after whatever is already ahead of it — requests in flight and queued on that slot run first, and requests queued behind the swap wait for it to finish (a large cold load takes 30 seconds to several minutes). It returns **200** only when nothing is ahead: the slot is idle (healthy, no request in flight, not mid-swap), its queue is empty, the model is already loaded, and no trial was requested. A queue at its limit refuses the swap **503** `queue_full`. Poll `GET /status` until the target slot's `swapping` is `false` and its `loaded_model` is the new model (`healthy` tells you whether it came up, `last_swap` what the latest finished swap ended with).
 
 ```bash
 curl http://127.0.0.1:11434/swap \
@@ -189,6 +189,28 @@ curl http://127.0.0.1:11434/swap \
 ```
 
 A model may only be swapped to a slot its profile names, and only once that pair has been verified; `"trial": true` relaxes the verification for one swap. That is how `scripts/onboard.py` verifies a new pair — and a trial reloads the model even when it is already loaded, so it really exercises the load. Errors: 400 for a missing `model`, a non-boolean `trial` (`invalid_trial`) or an unknown `target`; 404 `model_not_found` if no profile exists for the model (the message names the `config/models/<model>.toml` to add); 400 `slot_not_allowed` if the profile has no section for the target slot; 400 `not_verified` if the pair is not verified and no trial was requested. A swap that starts returns 202 even if it later fails — a failed swap never surfaces as an HTTP error. When it fails, the slot makes one fallback swap to the model it last served healthily — and a fallback is to a different model, so when the known-good model is the one that just failed there is no fallback to make (reloading it would double the outage for nothing; a `POST /swap` retries if wanted). If the fallback lands, the slot is healthy again on that model and its `last_swap` outcome is `fell_back`. If the fallback fails too, or there is no fallback to make, the slot is `failed`: every request queued on it is answered at once with 503 `slot_failed`, and requests while it stays failed get the same 503 (error `type` `slot_failed` in the OpenAI shape, `api_error` in the Anthropic envelope), naming the fault that failed the slot. A `POST /swap` — or a healthy probe — recovers a failed slot; queued swaps on it still run.
+
+### Auto-swap: a request that swaps its own slot
+
+On a slot with `SLOT_<NAME>_AUTO_SWAP=1`, a chat request for a model loaded nowhere is not a 409: it is queued on that model's **home** slot behind a swap to it, and the client waits through the load. Every other case is still the 409 above. All of these must hold, and none of them applies to a slot with the setting off:
+
+- the model has a profile (else 404, as always);
+- the model's home slot has `SLOT_<NAME>_AUTO_SWAP=1` — never "a slot that could take it", never a slot the profile merely allows (the same rule an untargeted `/swap` follows);
+- that (model, slot) pair is verified, as `/swap` requires (a model verified on no slot is a 409);
+- the model is loaded on no slot at all — a model loaded anywhere is routed there, home slot or not, and no swap happens.
+
+The swap and the request enter that slot's FIFO **together**, swap first, so the swap always has the request that asked for it directly behind it and nothing can land between them; a queue with room for only one of the two refuses both 503 `queue_full` and queues neither. Routing then decides against the slot's **planned** model — the model of the last swap queued in its FIFO, or of the swap its consumer is running, or `loaded_model` when neither exists (`planned_model` in `/status`) — and not against `loaded_model`:
+
+- a second request for the same model joins the swap already queued instead of queueing a second one, so N requests for one unloaded model cause one swap;
+- a request for the model the slot is swapping **away from** queues a swap back instead of being refused 503 by the health check (a slot reads unhealthy while it swaps) or served the wrong model; it skips that check because it is queued, and only a queued request may skip it.
+
+What the request waits for is the swap: no swap starts while a request or another swap is ahead of it in the same queue, and the request is served when its own swap lands. A request-queued swap is never a trial (`"trial"` stays a `POST /swap` thing) and it is visible: `last_swap` and the swap line carry `trigger: "request"` with the `request_id` of the request that queued it.
+
+If that swap fails the request is not served by whatever model the slot ends on, and it is never proxied: it gets **503 `swap_failed`** naming the swap's failure (`api_error` in the Anthropic envelope), not a 409 telling it to swap. When the swap fails outright — no known-good model, so the slot itself goes `failed` — its whole queue is answered at once with 503 `slot_failed`, as under "Switch to a different model".
+
+`count_tokens` never queues, so it never swaps: it keeps today's routing checks and answers 409, or the 503, as before.
+
+Two clients alternating models on one auto-swap slot swap on every request; this bounds nothing and makes it visible in `/status` and the swap lines. Design, invariants and the measured cost of a load: `docs/superpowers/specs/2026-12-13-manager-auto-swap-design.md`.
 
 ### Anthropic Messages API
 
@@ -288,7 +310,7 @@ Per slot (`slots.<name>`):
 | `last_error` | The last slot fault, as `{"code", "message", "at_utc"}` with `code` one of `backend_error` (the backend answered 5xx), `upstream_timeout`, `proxy_error`, `queue_error`, `swap_failed` or `probe_failed`. Set only by slot faults — never by client errors — and never cleared: a later success leaves it in place, so it is the last thing that went wrong, not necessarily something happening now. `null` until a fault. |
 | `host`, `port` | The slot's backend address. |
 | `loaded_model` | What the backend reports loaded; `null` when nothing is. |
-| `planned_model` | The model the slot is headed to: the model of the last swap queued in that slot's FIFO, or `loaded_model` when nothing is queued. While a swap waits in the queue `loaded_model` still names what the backend has loaded, so the pair says what the slot serves now and what it ends on once the queue reaches that swap. A chat request queues no swap of its own in this build — a request for a model loaded nowhere is still refused 409, as "Switch to a different model" describes. |
+| `planned_model` | The model the slot is headed to: the model of the last swap queued in that slot's FIFO, or of the swap its consumer is running, or `loaded_model` when neither exists. While a swap waits in the queue or runs, `loaded_model` still names what the backend has loaded, so the pair says what the slot serves now and what it ends on once the queue reaches that swap. On a slot with `SLOT_<NAME>_AUTO_SWAP=1` this is also what routing decides against: a chat request for any other model queues a swap of its own, which is why a queued or running swap shows up here before `loaded_model` changes ("Auto-swap: a request that swaps its own slot"). |
 | `healthy` | Whether the slot is healthy: `true` while its state is `idle` or `serving`, `false` while `unhealthy`, `probing`, `swapping` or `failed` — so it drops the moment a swap starts and returns when the swap lands (or its fallback does). A successful probe or swap makes it `true`; a backend 5xx, a proxy error, a failed probe, or a swap that fails without a fallback make it `false`. |
 | `swapping` | Whether the slot is in the `swapping` state: `true` from the moment its consumer starts a queued swap until that swap lands or fails. |
 | `last_swap_utc` | ISO-8601 UTC time of the slot's last successful swap; `null` if it has never succeeded. |
@@ -371,7 +393,9 @@ suffix or any leading path; an exact-case filename match wins when present.
 The authoritative model identity for clients is `slots.<slot>.loaded_model`
 in `GET /status` (the canonical on-disk stem). On-disk GGUF files must use a
 lowercase `.gguf` extension. A request for a model loaded on no slot
-returns **409**; load it first via `POST /swap`.
+returns **409** — or, on a slot with `SLOT_<NAME>_AUTO_SWAP=1`, queues a
+swap to it on the model's home slot and waits ("Auto-swap: a request that
+swaps its own slot"); either way `POST /swap` loads it.
 
 ---
 
@@ -482,8 +506,8 @@ The manager answers on every address in `LISTEN_HOSTS` (or `HOST`), port `PORT` 
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/v1/chat/completions` | OpenAI chat completions. Routes by the `model` field to the slot that has it loaded and queues there. 404 if no profile exists for the model, 409 if no slot has it loaded. Supports streaming (`"stream": true`). |
-| `POST` | `/v1/messages` | Anthropic Messages API. Byte passthrough to the slot's llama-server, with the same routing, queueing and status codes as chat completions; errors use the Anthropic error envelope. |
+| `POST` | `/v1/chat/completions` | OpenAI chat completions. Routes by the `model` field to the slot that has it loaded and queues there. 404 if no profile exists for the model, 409 if no slot has it loaded — except on a slot with `SLOT_<NAME>_AUTO_SWAP=1`, where the request is queued on the model's home slot behind a swap to it and gets 503 `swap_failed` if that swap fails. Supports streaming (`"stream": true`). |
+| `POST` | `/v1/messages` | Anthropic Messages API. Byte passthrough to the slot's llama-server, with the same routing, queueing and status codes as chat completions (auto-swap included); errors use the Anthropic error envelope. |
 | `POST` | `/v1/messages/count_tokens` | Anthropic token counting. Same routing, but bypasses the queue. |
 | `POST` | `/swap` | Load a model onto a slot. Body `{"model": ..., "target": <slot>, "trial": <bool>}`; `target` defaults to the profile's home slot, and the pair must be verified unless `"trial"` is true (a trial reloads even a loaded model). Returns 200 only when nothing is ahead: the slot is idle, its queue is empty, the model is already loaded, and no trial was requested; otherwise 202 means the swap is queued in the slot's FIFO and 503 `queue_full` means the queue is at its limit — see "Switch to a different model". Poll `GET /status` (`swapping`, `loaded_model`, `healthy`, `last_swap`) for the outcome. Errors: `invalid_trial`, 404 `model_not_found` (no profile), `invalid_target`, `slot_not_allowed`, `not_verified`. |
 | `GET` | `/v1/models` | Lists the onboarded profiles — models with at least one verified (model, slot) pair — as an OpenAI-compatible model list, each entry with `home_slot`, `verified_slots` and `loaded_on`. |
@@ -507,7 +531,7 @@ There is no single top-level readiness flag. Each entry under `/status`'s `slots
 
 Each slot has a supervisor that asks its own consumer to probe the backend every `SUPERVISOR_PROBE_INTERVAL` seconds while the slot is `idle`, `unhealthy` or `failed`. Every probe counts: the consumer judges every probe it runs, whether the supervisor's own ticker, a routed request, or the chat 409 reprobe asked for it — polling `GET /status` never counts, because it asks for no probe. A failed probe (backend unreachable, any other status, a malformed response, or no usable model) counts against the slot; `SUPERVISOR_FAILURES` consecutive failures make a restart due while the slot is `unhealthy` and the backoff allows it — base `SUPERVISOR_BACKOFF`, doubling after each due restart, capped at `SUPERVISOR_BACKOFF_MAX`, reset to the base by a healthy probe. A backend answering 503 is loading, not failed, for `SWAP_TIMEOUT` seconds after the slot last left `idle`, was restarted, or the manager started, so a slow load is not restarted out from under itself. Restarting is opt-in: with `SUPERVISOR_RESTART=0` (the default) a due restart logs one `would restart` warning and counts in `restarts_suppressed`. A `failed` slot is probed but never restarted — its recovery is a `/swap` or a healthy probe.
 
-A chat request for a model that isn't loaded on any slot returns **409** rather than triggering an implicit swap; load it first via `POST /swap`. A request already queued when its model is swapped out gets the same 409, never a swap.
+A chat request for a model that isn't loaded on any slot returns **409** rather than triggering an implicit swap; load it first via `POST /swap`. On a slot that opted into auto-swap the request instead queues a swap on the model's home slot and waits through it — see "Auto-swap: a request that swaps its own slot". A request already queued when its model is swapped out gets the same 409, never a swap, unless the swap it was queued behind is the one that failed: that request gets 503 `swap_failed` naming the swap's failure.
 
 ### Client timeout guidance
 

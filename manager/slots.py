@@ -96,10 +96,12 @@ class SlotState:
     # while the slot is `failed`.
     failed_reason: Optional[str] = None
     # The swap item the consumer finished most recently:
-    # {"id","model","trial","outcome","message","at_utc"}, outcome one of
-    # ok, already_loaded, fell_back (the swap failed and the slot fell
-    # back to its known-good model), failed. None until the first
-    # finished swap; set only by the slot's queue consumer.
+    # {"id","model","trial","outcome","message","at_utc","trigger",
+    # "request_id"}, outcome one of ok, already_loaded, fell_back (the swap
+    # failed and the slot fell back to its known-good model), failed;
+    # trigger "admin" or "request", request_id the request that queued it
+    # (design D8). None until the first finished swap; set only by the
+    # slot's queue consumer.
     last_swap: Optional[dict] = None
     # The supervisor's bookkeeping for this slot (Task 5, Q21): the
     # consecutive-failure count, the restart counters and the backoff.
@@ -504,6 +506,39 @@ class SlotState:
         """Re-probe after a backend 5xx. Updates loaded_model and state."""
         await self.probe(client)
 
+    # ------------------------------------------------------------------
+    # What this slot is headed to (auto-swap design D3)
+    # ------------------------------------------------------------------
+
+    def planned_swap(self) -> Optional[dict]:
+        """The swap item this slot is headed to: the last one still queued,
+        else the one its consumer is running, else None.
+
+        Routing decides against this and not against `loaded_model` (design
+        D3): a queued swap has not happened yet, and a running one has left
+        the queue while `loaded_model` still names the model being swapped
+        away from. The queue wins over `running_swap`, and the *last* queued
+        swap wins over earlier ones -- it is the model the slot ends on.
+        Never raises: a queued item is normally this slot's own dict, but a
+        status test enqueues plain strings, and request items carry no
+        "kind", so a swap is recognized exactly as the consumer recognizes it
+        (manager/app.py).
+        """
+        planned: Optional[dict] = None
+        for item in self.queue.items():
+            if isinstance(item, dict) and item.get("kind") == "swap":
+                planned = item
+        return planned if planned is not None else self.running_swap
+
+    @property
+    def planned_model(self) -> Optional[str]:
+        """The model this slot will serve next: the planned swap's target, or
+        its loaded model when nothing is headed to (design D3). /status shows
+        it next to `loaded_model` (design D8): the pair is what tells a client
+        whether a request for the loaded model will be served or swapped."""
+        swap = self.planned_swap()
+        return swap["model"] if swap is not None else self.loaded_model
+
     def to_status_dict(self) -> dict:
         """Shape for the /status endpoint's slots section."""
         now = time.monotonic()
@@ -511,6 +546,9 @@ class SlotState:
             "host": self.host,
             "port": self.port,
             "loaded_model": self.loaded_model,
+            # The model the slot is headed to (design D3/D8): its own loaded
+            # model unless a swap is queued or running.
+            "planned_model": self.planned_model,
             "healthy": self.healthy,
             "swapping": self.state == "swapping",
             "last_swap_utc": self.last_swap_utc,

@@ -1011,6 +1011,11 @@ async def _run_swap_item(server: "ServerState", slot_name: str, item: dict) -> N
     model_name: str = item["model"]
     trial: bool = item["trial"]
     rid: str = item["id"]
+    # What asked for this swap, and the request that queued it (design D8).
+    # Read with .get and the admin defaults: an item built before this field
+    # existed, or by a path that does not name one, is still an admin swap.
+    trigger: str = item.get("trigger") or "admin"
+    request_id: str | None = item.get("request_id")
     try:
         async with slot.swap_lock:
             if not trial and slot.healthy and same_model(
@@ -1040,10 +1045,13 @@ async def _run_swap_item(server: "ServerState", slot_name: str, item: dict) -> N
             "outcome": outcome,
             "message": message,
             "at_utc": datetime.now(timezone.utc).isoformat(),
+            "trigger": trigger,
+            "request_id": request_id,
         }
         log_swap(rid, item["client"], item["user_agent"], slot_name,
                  model_name, trial, 202, outcome,
-                 round((time.monotonic() - item["accepted_at"]) * 1000))
+                 round((time.monotonic() - item["accepted_at"]) * 1000),
+                 trigger, request_id)
         item["event"].set()
     except Exception:
         # The consumer must survive whatever a swap item throws; the item
@@ -1059,10 +1067,13 @@ async def _run_swap_item(server: "ServerState", slot_name: str, item: dict) -> N
             "message": "internal error while running the swap "
                        "(see manager logs)",
             "at_utc": datetime.now(timezone.utc).isoformat(),
+            "trigger": trigger,
+            "request_id": request_id,
         }
         log_swap(rid, item["client"], item["user_agent"], slot_name,
                  model_name, trial, 202, "failed",
-                 round((time.monotonic() - item["accepted_at"]) * 1000))
+                 round((time.monotonic() - item["accepted_at"]) * 1000),
+                 trigger, request_id)
         item["event"].set()
 
 
@@ -1932,6 +1943,10 @@ def create_app(config: ManagerConfig | None = None) -> FastAPI:
             "user_agent": user_agent,
             "accepted_at": time.monotonic(),
             "event": event,
+            # This swap was asked for by an admin, not by a request (D8):
+            # _run_swap_item carries both into last_swap and the swap line.
+            "trigger": "admin",
+            "request_id": None,
         }
         try:
             await slot.queue.enqueue(item)

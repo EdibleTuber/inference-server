@@ -288,10 +288,11 @@ Per slot (`slots.<name>`):
 | `last_error` | The last slot fault, as `{"code", "message", "at_utc"}` with `code` one of `backend_error` (the backend answered 5xx), `upstream_timeout`, `proxy_error`, `queue_error`, `swap_failed` or `probe_failed`. Set only by slot faults — never by client errors — and never cleared: a later success leaves it in place, so it is the last thing that went wrong, not necessarily something happening now. `null` until a fault. |
 | `host`, `port` | The slot's backend address. |
 | `loaded_model` | What the backend reports loaded; `null` when nothing is. |
+| `planned_model` | The model the slot is headed to: the model of the last swap queued in that slot's FIFO, or `loaded_model` when nothing is queued. While a swap waits in the queue `loaded_model` still names what the backend has loaded, so the pair says what the slot serves now and what it ends on once the queue reaches that swap. A chat request queues no swap of its own in this build — a request for a model loaded nowhere is still refused 409, as "Switch to a different model" describes. |
 | `healthy` | Whether the slot is healthy: `true` while its state is `idle` or `serving`, `false` while `unhealthy`, `probing`, `swapping` or `failed` — so it drops the moment a swap starts and returns when the swap lands (or its fallback does). A successful probe or swap makes it `true`; a backend 5xx, a proxy error, a failed probe, or a swap that fails without a fallback make it `false`. |
 | `swapping` | Whether the slot is in the `swapping` state: `true` from the moment its consumer starts a queued swap until that swap lands or fails. |
 | `last_swap_utc` | ISO-8601 UTC time of the slot's last successful swap; `null` if it has never succeeded. |
-| `last_swap` | The swap the slot's consumer most recently finished, as `{"id", "model", "trial", "outcome", "message", "at_utc"}`; `outcome` is `ok`, `already_loaded` (the model was loaded by the time the item ran, so nothing swapped), `fell_back` (the swap failed but the slot recovered to the model it last served healthily), or `failed` (the swap failed and the fallback failed too, or there was no known-good model; the slot is now `failed`). `message` is the failure text, `null` otherwise. `null` until the slot's first finished swap. |
+| `last_swap` | The swap the slot's consumer most recently finished, as `{"id", "model", "trial", "outcome", "message", "at_utc", "trigger", "request_id"}`; `outcome` is `ok`, `already_loaded` (the model was loaded by the time the item ran, so nothing swapped), `fell_back` (the swap failed but the slot recovered to the model it last served healthily), or `failed` (the swap failed and the fallback failed too, or there was no known-good model; the slot is now `failed`). `message` is the failure text, `null` otherwise. `trigger` is `admin` for a `POST /swap` or `request` for a swap a chat request queued, and `request_id` the id of that request (`null` for an admin swap). `null` until the slot's first finished swap. |
 | `queue_depth`, `queue_limit` | Requests waiting / the queue's capacity. |
 | `models` | The onboarded models whose profile names this slot as their `home`. |
 
@@ -486,7 +487,7 @@ The manager answers on every address in `LISTEN_HOSTS` (or `HOST`), port `PORT` 
 | `POST` | `/v1/messages/count_tokens` | Anthropic token counting. Same routing, but bypasses the queue. |
 | `POST` | `/swap` | Load a model onto a slot. Body `{"model": ..., "target": <slot>, "trial": <bool>}`; `target` defaults to the profile's home slot, and the pair must be verified unless `"trial"` is true (a trial reloads even a loaded model). Returns 200 only when nothing is ahead: the slot is idle, its queue is empty, the model is already loaded, and no trial was requested; otherwise 202 means the swap is queued in the slot's FIFO and 503 `queue_full` means the queue is at its limit — see "Switch to a different model". Poll `GET /status` (`swapping`, `loaded_model`, `healthy`, `last_swap`) for the outcome. Errors: `invalid_trial`, 404 `model_not_found` (no profile), `invalid_target`, `slot_not_allowed`, `not_verified`. |
 | `GET` | `/v1/models` | Lists the onboarded profiles — models with at least one verified (model, slot) pair — as an OpenAI-compatible model list, each entry with `home_slot`, `verified_slots` and `loaded_on`. |
-| `GET` | `/status` | Per-slot state, health, in-flight, queue-wait and last-probe ages (`last_probe_age_seconds`: how long ago the slot's last probe's backend call returned or failed; `null` before the first probe), last fault, loaded model, supervisor state (`restart_enabled`, `restarts`, `restarts_suppressed`, `consecutive_failures`), home-model list and queue depth; top-level `profile_errors`; GPU VRAM usage; uptime. Read-only: it asks for no probe and reports what each slot already holds, so a slot that came back up since its last probe still shows down until the supervisor's next ticker probe. |
+| `GET` | `/status` | Per-slot state, health, in-flight, queue-wait and last-probe ages (`last_probe_age_seconds`: how long ago the slot's last probe's backend call returned or failed; `null` before the first probe), last fault, loaded model and the model it is headed to (`planned_model`), supervisor state (`restart_enabled`, `restarts`, `restarts_suppressed`, `consecutive_failures`), home-model list and queue depth; top-level `profile_errors`; GPU VRAM usage; uptime. Read-only: it asks for no probe and reports what each slot already holds, so a slot that came back up since its last probe still shows down until the supervisor's next ticker probe. |
 | `GET` | `/health` | Returns `{"status": "ok"}` with HTTP 200. Use for uptime monitors. |
 | `GET` | `/collections` | Lists registered document collections with document counts. |
 | `POST` | `/collections/{id}/search` | Semantic search within a collection. Returns ranked summaries. |
@@ -650,7 +651,12 @@ journalctl -u llama-manager -f
 ```
 
 The manager writes one structured JSON line per inference request and per
-`/swap` on the `manager.requests` logger. Extract just those lines with:
+`/swap` on the `manager.requests` logger. A swap line carries `event`, `id`,
+`client`, `user_agent`, `slot`, `model`, `trial`, `status`, `outcome`,
+`duration_ms`, `trigger` and `request_id`; `trigger` is `admin` for a
+`POST /swap` and `request` for a swap a chat request queued, with
+`request_id` that request's id (`null` for an admin swap) — the same pair the
+slot's `last_swap` entry carries. Extract just those lines with:
 
 ```bash
 journalctl -u llama-manager -o cat | sed -n 's/^INFO manager.requests: //p' | jq

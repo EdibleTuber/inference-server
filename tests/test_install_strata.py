@@ -101,13 +101,57 @@ def test_an_install_is_never_changed_in_place(tmp_path, checkout):
     assert (home / "engine-cuda12" / "strata-vision").read_bytes() == b"\x7fELF reader"
 
 
-def test_missing_build_output_installs_nothing(tmp_path, checkout):
+def _build_output(src, reader, which):
+    return {"engine": src / "terminal" / "engine-cuda12" / "strata",
+            "build.json": src / "terminal" / "engine-cuda12" / "BUILD.json",
+            "reader": reader}[which]
+
+
+@pytest.mark.parametrize("which", ["engine", "build.json", "reader"])
+def test_missing_build_output_installs_nothing(tmp_path, checkout, which):
     src, reader = checkout
-    reader.unlink()
+    _build_output(src, reader, which).unlink()
     r = _run(tmp_path, src, reader)
     assert r.returncode == 4, r.stdout + r.stderr
     commit = _git(src, "rev-parse", "HEAD")
     assert not (tmp_path / "opt-strata" / commit).exists()
+
+
+@pytest.mark.parametrize("which", ["engine", "reader"])
+def test_a_build_output_that_is_not_executable_installs_nothing(tmp_path, checkout, which):
+    src, reader = checkout
+    _build_output(src, reader, which).chmod(0o644)
+    r = _run(tmp_path, src, reader)
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert not (tmp_path / "opt-strata" / _git(src, "rev-parse", "HEAD")).exists()
+
+
+def test_a_second_install_moves_current_to_it(tmp_path, checkout):
+    """`current` is then a link to a directory: a rename without -T would
+    move current.new into that directory and leave current on the first."""
+    src, reader = checkout
+    assert _run(tmp_path, src, reader).returncode == 0
+    first = _git(src, "rev-parse", "HEAD")
+    (src / "terminal" / "serve" / "server.py").write_text("print('two')\n")
+    _git(src, "commit", "-q", "-am", "two")
+    second = _git(src, "rev-parse", "HEAD")
+    r = _run(tmp_path, src, reader)
+    assert r.returncode == 0, r.stdout + r.stderr
+    root = tmp_path / "opt-strata"
+    assert os.readlink(root / "current") == second
+    assert not (root / "current.new").exists()
+    assert not (root / first / "current.new").exists()
+
+
+def test_a_failure_after_the_tree_is_made_removes_it(tmp_path, checkout):
+    """Not the venv step, which cleans up on its own: here chown fails, and
+    only the ERR trap removes the partial tree."""
+    src, reader = checkout
+    r = _run(tmp_path, src, reader, STRATA_OWNER="no-such-user-for-this-test")
+    assert r.returncode != 0, r.stdout + r.stderr
+    root = tmp_path / "opt-strata"
+    assert not (root / _git(src, "rev-parse", "HEAD")).exists()
+    assert not (root / "current").exists()
 
 
 def test_a_failed_venv_leaves_current_on_the_previous_install(tmp_path, checkout):

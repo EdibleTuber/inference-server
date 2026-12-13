@@ -16,6 +16,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
+import httpx
+
+from manager import unit_state
 from manager.names import display_name
 from manager.queue import RequestQueue
 from manager.supervisor import (
@@ -117,6 +120,11 @@ class SlotState:
     # was last looked at, whatever was seen. None until the first probe;
     # /status reports its age as last_probe_age_seconds.
     last_probe_at: Optional[float] = None
+    # The unit's NRestarts as systemd reported it at the last refused probe
+    # (manager/unit_state.py). A higher count at the next refused probe
+    # means the process died in between, which counts as failed even if
+    # the unit reads as running again. None until the first such read.
+    unit_restarts_seen: Optional[int] = None
     # request_id -> time.monotonic() begin. A request is in flight from just
     # before the consumer calls the backend until the response is complete; a
     # relayed stream stays in flight until its closer runs.
@@ -336,8 +344,12 @@ class SlotState:
 
         Returns one of the supervisor's probe results (Task 5, Q21):
         PROBE_HEALTHY when a usable model is reported, PROBE_LOADING for an
-        HTTP 503 (the backend is still loading its model), and
-        PROBE_FAILED for anything else -- a connection failure, any other
+        HTTP 503 (the backend is still loading its model) or for a refused
+        connection while systemd says the unit's process exists or is being
+        started (unit_state.classify_refused: an engine may load before it
+        listens), and PROBE_FAILED for anything else -- a refused connection
+        to a unit with no process or one that restarted since the last
+        refused probe, any other connection failure or timeout, any other
         status, a body the guards above reject, or a 200 with no usable
         model id. The consumer hands the result to judge
         (manager/supervisor.py); what the probe records and how it moves
@@ -354,6 +366,19 @@ class SlotState:
         except Exception as exc:
             self.last_probe_at = time.monotonic()
             logger.warning("slot %s probe failed: %s", self.name, exc)
+            if isinstance(exc, httpx.ConnectError):
+                # Refused: loading or dead? An engine may load before it
+                # listens (Strata does), so ask systemd whether the unit's
+                # process exists (manager/unit_state.py). Only a refused
+                # connection asks: a timeout is a hung backend, failed as
+                # before. The read never raises.
+                unit = await unit_state.read_unit_state(self.systemd_unit)
+                result = unit_state.classify_refused(unit, self.unit_restarts_seen)
+                if unit is not None and unit.restarts is not None:
+                    self.unit_restarts_seen = unit.restarts
+                seen = unit.describe() if unit is not None else "state unknown"
+                self._probe_failed(f"probe failed: {exc}; unit {seen}")
+                return result
             self._probe_failed(f"probe failed: {exc}")
             return PROBE_FAILED
 

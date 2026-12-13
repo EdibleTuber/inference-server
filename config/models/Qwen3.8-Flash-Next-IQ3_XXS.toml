@@ -1,0 +1,32 @@
+# Qwen3.8-Flash-Next, ISTA-DASLab GSQ-RCO IQ3_XXS, on Strata.
+#
+# 125B parameters, 6B active per token, 512 experts. The two shards are in
+# /opt/llama/models/Qwen3.8-Flash-Next-GSQ-RCO/IQ3_XXS/ (shard 1 sha256
+# 219ea929...d15, from ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF revision
+# ed59f920; shard 2 identical to the Coder IQ1_M shard 2). Strata reads them
+# through the pack in /mnt/secondary/strata-data/packs/iq3_xxs.
+#
+# Why this model on this engine (V100, measured 2026-12-12/13, same files on
+# both engines): an 8-agent coding replay took 625 s on Strata against
+# 1,076 s on llama.cpp; generation at 131K context 68.5 against 22.5 tok/s;
+# a cold 131K prefill ~1,500 against 140 tok/s. Recall 5/5 at 1K-131K on
+# both. Report: "Strata vs llama.cpp on the V100: Flash-Next and Inkling
+# benchmarks". It replaces Qwen3.8-27B as the main slot's default.
+#
+# Everything model-specific -- context (262144), the int8 KV cache, the
+# drafters (DFlash2 plus MTP, --spec 4), the expert cache and the paths --
+# lives in the run config named below (config/strata/, deployed to
+# /etc/llama/strata/). Its model_name, qwen3.8-flash-next-iq3_xxs, is this
+# profile's name under case-insensitive matching, as the manager requires.
+#
+# Text only: no image input (Strata reports input modalities ["text"]).
+#
+# Not yet verified: onboard.py verifies llama profiles only. The first swap
+# needs {"trial": true} until a strata verified table is added by hand
+# (spec 2026-12-13-strata-engine-slot-design.md, section 7).
+
+engine = "strata"
+home = "main"
+
+[slots.main]
+config = "qwen3.8-flash-next-iq3_xxs.json"

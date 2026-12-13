@@ -1,0 +1,74 @@
+"""The Strata run configs shipped in config/strata/ (deployed to /etc/llama/strata).
+
+Under the slot's sandbox (systemd/llama-server.service) the only writable
+path is the unit's StateDirectory, and the engine comes from STRATA_HOME. A
+run config that sends a write anywhere else fails at runtime, inside the
+sandbox, after a swap; this catches it at review instead.
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.systemd_expand import service_directives
+
+REPO = Path(__file__).resolve().parents[1]
+CONFIGS = sorted((REPO / "config" / "strata").glob("*.json"))
+UNIT = service_directives((REPO / "systemd" / "llama-server.service").read_text())
+STATE = "/var/lib/" + next(v for k, v in UNIT if k == "StateDirectory")
+STRATA_HOME = next(v.split("=", 1)[1] for k, v in UNIT
+                   if k == "Environment" and v.startswith("STRATA_HOME="))
+
+#: Engine flags whose value is a path the engine WRITES.
+WRITE_FLAGS = ("--conversation-spill-dir", "--expert-profile-save")
+
+
+def flag_value(args: list[str], flag: str) -> str | None:
+    return args[args.index(flag) + 1] if flag in args else None
+
+
+def test_there_is_at_least_one_config():
+    assert CONFIGS, "config/strata/ is empty"
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_every_write_lands_in_the_state_directory(path):
+    cfg = json.loads(path.read_text())
+    writes = {"log": cfg["log"], "cwd": cfg["cwd"]}
+    for flag in WRITE_FLAGS:
+        if (v := flag_value(cfg["args"], flag)) is not None:
+            writes[flag] = v
+    assert "--conversation-spill-dir" in writes, (
+        "without it the engine spills next to its pack, outside the state directory")
+    for what, p in writes.items():
+        assert p == STATE or p.startswith(STATE + "/"), (what, p)
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_the_engine_and_its_bundled_data_come_from_strata_home(path):
+    cfg = json.loads(path.read_text())
+    assert cfg["exe"].startswith(STRATA_HOME + "/")
+    if (profile := flag_value(cfg["args"], "--expert-profile")) is not None:
+        assert profile.startswith(STRATA_HOME + "/")
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_no_path_points_into_a_home_tmp_or_a_dev_checkout(path):
+    text = path.read_text()
+    for bad in ("/home/", "/root/", "/tmp/", "strata-inspect"):
+        assert bad not in text, bad
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_args_written_matches_args(path):
+    """Strata's setup keeps the args it wrote beside the live ones; a copy
+    edited in one place only would disagree with itself."""
+    cfg = json.loads(path.read_text())
+    assert cfg["args_written"] == cfg["args"]
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_every_config_is_named_by_a_profile(path):
+    """A run config no profile names would be deployed and never used."""
+    profiles = (REPO / "config" / "models").glob("*.toml")
+    assert any(f'config = "{path.name}"' in p.read_text() for p in profiles), path.name

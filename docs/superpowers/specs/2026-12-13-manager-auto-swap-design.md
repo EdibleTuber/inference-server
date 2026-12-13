@@ -159,14 +159,38 @@ the swap's fake must record when the restart starts.
 - **The Inkling profile and run config.** Needed to use this with two models; separate
   task, same pattern as Flash-Next.
 
-## Open questions
+## Clients
 
-1. **Client timeouts.** A request now waits ~1 minute (plus anything queued) before its
-   first byte. Unverified: opencode's and agent_core's request timeouts. If either is
-   below ~2 minutes, it fails during the swap. Check before implementing; if needed, a
-   streaming request could get an early SSE comment line to keep it open.
-2. **D1:** main only?
-3. **D7:** skip abandoned swaps (recommended), or always run them?
+A pinned client becomes a swapper. Any client that names a model is now able to evict
+whatever else is on that model's home slot. What each one does today (read 2026-12-13):
+
+| Client | Model it names | Request timeout | Effect of auto-swap on main |
+|---|---|---|---|
+| PAL daemon | `PAL_MODEL=Qwen3.8-27B-UD-Q6_K` (`~/.config/systemd/user/pal-daemon.service:13`) | 600 s (`agent_core/inference.py:121`) | its next request swaps main back to the 27B, evicting Flash-Next. **Must be repinned before auto-swap is turned on**, or the 27B profile removed. Today, with Flash-Next on main, PAL gets 409 |
+| PARE daemon | `Qwen3.6-35B-A3B-UD-IQ4_NL_XL`, home egpu (`PARE/pare/config.py:30`, no `PARE_MODEL` override in its unit) | 600 s (agent_core) | none: egpu stays off (D1) |
+| agent_core `/model` | whatever the user names | polls `last_swap` up to 1500 s (`agent_core/commands/_builtin_impls.py:274-280`) | unchanged: it uses `POST /swap`, which keeps its behaviour |
+| opencode (this host, laptop) | per agent | unverified | the point of the change. Its timeout is checked on the first real swap |
+
+agent_core no longer swaps on 409 (`model_not_loaded` appears nowhere in its client on
+`main`), so finding F9 of `2026-09-23-dual-gpu-three-slot-design.md` is stale: nothing
+retries into a swap loop.
+
+Rules this adds for PAL and PARE:
+- **Each daemon names the model the user meant it to have on that slot**, not a model
+  that happens to share the slot. With auto-swap a wrong pin is an eviction, not a 409.
+- **The `/model` command stays the way to change model deliberately.** Its message about
+  a 409 becomes rare on main; no code change needed for this design.
+- If a daemon must never cause a swap, a request header that turns auto-swap off for
+  that request is a possible follow-up (`X-No-Auto-Swap`). Not proposed now: pinning
+  correctly is enough while main is the only auto-swap slot.
+
+## Decided (2026-12-13)
+
+1. **D1:** auto-swap on `main` only.
+2. **D7:** skip a swap whose waiting clients have all gone.
+3. **Timeouts:** agent_core waits 600 s (enough). opencode's request timeout is
+   unverified; it is measured on the first real swap, and if it is short, a streaming
+   request gets an early SSE comment line to keep it open.
 
 ## Process
 

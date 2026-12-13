@@ -240,7 +240,7 @@ applies to a system unit.
 | GPU | `DevicePolicy=closed`, `DeviceAllow=/dev/nvidiactl rw`, `/dev/nvidia-uvm rw`, `/dev/nvidia-uvm-tools rw`, and the slot's own card only: `/dev/nvidia0` for main (V100, minor 0), `/dev/nvidia1` for egpu (P40, minor 1) | Enforces at the kernel what `CUDA_VISIBLE_DEVICES` only requests: one slot cannot open the other slot's card. Not `PrivateDevices=yes`, which hides the GPU. |
 | Privilege | `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `AmbientCapabilities=`, `RestrictSUIDSGID=yes`, `LockPersonality=yes` | No escalation route from inside the engine. |
 | Kernel | `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`, `ProtectControlGroups=yes`, `ProtectClock=yes`, `ProtectHostname=yes`, `RestrictNamespaces=yes`, `RestrictRealtime=yes`, `SystemCallArchitectures=native` | Standard hardening; nothing in either engine needs these. |
-| Other | `UMask=0077`, `ProtectProc=invisible`, `ProcSubset=pid` | Logs and state not world-readable; other processes not visible. |
+| Other | `UMask=0077`, `ProtectProc=invisible` | Logs and state not world-readable; other processes not visible. Not `ProcSubset=pid`: it hides `/proc/driver/nvidia`, which CUDA reads. |
 
 Left out on purpose, until the trial proves them safe:
 

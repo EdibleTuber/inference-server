@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.systemd_expand import expand_exec_start, parse_env_file
+from tests.systemd_expand import exec_argv, parse_env_file
 
 REPO = Path(__file__).resolve().parent.parent
 UNIT = {"main": "llama-server.service", "egpu": "llama-server-egpu.service"}
@@ -350,7 +350,7 @@ def _expand(slot: str, model_env_path: Path) -> list[str]:
         if path == f"/etc/llama/{SLOT_ENV[slot]}":
             return (REPO / "config" / SLOT_ENV[slot]).read_text()
         raise AssertionError(f"{UNIT[slot]} loads an unexpected env file: {path}")
-    return expand_exec_start((REPO / "systemd" / UNIT[slot]).read_text(), read)
+    return exec_argv((REPO / "systemd" / UNIT[slot]).read_text(), read, model_env_path.parent)
 
 
 def _slot_prefix(slot: str) -> list[str]:
@@ -416,5 +416,5 @@ def test_the_slot_env_files_device_wins_over_the_unit_default(slot, tmp_path):
         if path == f"/etc/llama/{SLOT_ENV[slot]}":
             return slot_env
         raise AssertionError(f"{UNIT[slot]} loads an unexpected env file: {path}")
-    argv = expand_exec_start((REPO / "systemd" / UNIT[slot]).read_text(), read)
+    argv = exec_argv((REPO / "systemd" / UNIT[slot]).read_text(), read, tmp_path)
     assert argv[argv.index("--device") + 1] == "CUDA1"

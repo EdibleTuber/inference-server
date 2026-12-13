@@ -66,7 +66,7 @@ fi
 echo "[3/8] Creating directories..."
 
 mkdir -p /opt/llama/bin /opt/llama/models /opt/llama/manager /opt/llama/data
-mkdir -p /etc/llama /etc/llama/models.d
+mkdir -p /etc/llama /etc/llama/models.d /etc/llama/strata
 mkdir -p /var/lib/llama-manager
 
 # -- 4. Permissions --
@@ -161,7 +161,20 @@ echo "  Virtualenv created, dependencies installed"
 # -- 8. Systemd services --
 echo "[8/8] Installing systemd services..."
 
+# The main slot's ExecStart: picks llama.cpp or Strata from the generated
+# model env file (scripts/slot-exec). Root-owned: the slot runs as _llama and
+# must not be able to change what it execs.
+install -m 755 -o root -g root "$REPO_DIR/scripts/slot-exec" /opt/llama/bin/slot-exec
 cp "$REPO_DIR/systemd/llama-server.service" /etc/systemd/system/
+# The main unit names no GPU: copy and fill in its host drop-in (the card's
+# /dev/nvidiaN and NUMA node), or the slot cannot open the card.
+if [[ ! -f /etc/systemd/system/llama-server.service.d/host.conf ]]; then
+    install -d -m 755 /etc/systemd/system/llama-server.service.d
+    install -m 644 "$REPO_DIR/systemd/llama-server.service.d/host.conf.example" \
+        /etc/systemd/system/llama-server.service.d/host.conf.new
+    echo "  ACTION: fill in /etc/systemd/system/llama-server.service.d/host.conf.new"
+    echo "          and rename it to host.conf (see the comments in it)"
+fi
 cp "$REPO_DIR/systemd/llama-manager.service" /etc/systemd/system/
 cp "$REPO_DIR/systemd/llama-embeddings.service" /etc/systemd/system/
 systemctl daemon-reload

@@ -313,3 +313,17 @@ def test_onboard_refuses_a_strata_profile_before_any_swap(tmp_path, monkeypatch,
     assert "verifies llama profiles only" in out
     assert "invalid" not in out
     assert not any(p.endswith("/swap") for p in calls)
+
+
+@pytest.mark.parametrize("key", ["LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONSTARTUP",
+                                 "PYTHONHOME"])
+@pytest.mark.parametrize("make", ["llama", "strata"])
+def test_env_keys_that_load_code_are_refused(key, make):
+    data = valid() if make == "llama" else strata()
+    data["slots"]["main"]["env"] = {key: "/tmp/x"}
+    rejected(data, key, "load code")
+
+
+@pytest.mark.parametrize("key", ["LDX", "XLD_PRELOAD", "PYTHO", "STRATA_ROUTE_TAIL_SKIP"])
+def test_similar_but_harmless_keys_are_allowed(key):
+    assert parse(strata(env={key: "0"})).section("main").env == ((key, "0"),)

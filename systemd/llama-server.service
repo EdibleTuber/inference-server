@@ -1,21 +1,36 @@
 # systemd/llama-server.service
 #
-# Systemd unit for the llama.cpp inference backend.
+# The main slot's inference backend: llama.cpp or Strata, one at a time.
 #
-# Runs llama-server as the _llama user, bound to localhost only.
+# Runs as the _llama user, bound to localhost only, inside a systemd sandbox.
 # The model manager proxy is the only thing that talks to this service.
 #
 # Configuration is in /etc/llama/llama-server.env, plus one generated file
-# per model: /var/lib/llama-manager/main.env. The model manager rewrites
-# the generated file from the model's profile on every swap (the whole
-# MODEL_ARGS line: model path, context, GPU layers, sampling, flags), then
+# per model: /var/lib/llama-manager/main.env. The model manager rewrites the
+# generated file from the model's profile on every swap (ENGINE, then for
+# llama the whole MODEL_ARGS line, for strata the run-config name), then
 # restarts this service via sudo systemctl restart.
 #
+# ExecStart is /opt/llama/bin/slot-exec (scripts/slot-exec in the repo),
+# which reads ENGINE and execs llama-server or Strata's server. One unit, one
+# process: a restart stops the old engine before the new one starts, so two
+# engines can never hold the card at once.
+#
+# The card itself is NOT named here: DeviceAllow= for the slot's /dev/nvidiaN
+# and its NUMA placement are host-specific and live in the host-local drop-in
+# /etc/systemd/system/llama-server.service.d/host.conf
+# (template: systemd/llama-server.service.d/host.conf.example). Without it
+# the engine cannot open any GPU and fails at load -- closed by default.
+#
+# Spec: docs/superpowers/specs/2026-12-13-strata-engine-slot-design.md.
+#
 # Install: sudo cp systemd/llama-server.service /etc/systemd/system/
+#          sudo cp scripts/slot-exec /opt/llama/bin/ && sudo chmod 755 /opt/llama/bin/slot-exec
+#          (and the host.conf drop-in), then
 #          sudo systemctl daemon-reload && sudo systemctl enable llama-server
 
 [Unit]
-Description=llama.cpp Inference Server
+Description=Inference server, main slot (llama.cpp or Strata)
 Documentation=https://github.com/ggerganov/llama.cpp
 
 # Wait for NVIDIA drivers before starting.
@@ -29,21 +44,24 @@ Type=simple
 User=_llama
 Group=_llama
 
-# Unit-level default for DEVICE — overridden by any DEVICE= in the env file.
-# Keeps the Tesla P40 pinned even on a redeploy that skips the live env file
-# (setup.sh does not overwrite an existing env). MUST come before
-# EnvironmentFile= below: systemd applies Environment=/EnvironmentFile= in
-# file order and later assignments win, so if this line comes after
-# EnvironmentFile= it always overrides the env file's DEVICE= instead of
-# being overridden by it.
+# Unit-level defaults, overridden by the same keys in the env files below.
+# They MUST come before the EnvironmentFile= lines: systemd applies
+# Environment=/EnvironmentFile= in file order and later assignments win.
 #
-# CUDA_VISIBLE_DEVICES has no unit-level default here, deliberately: unlike
-# DEVICE=CUDA0 (a stable convention any CUDA slot can share), the UUID it
-# must hold is specific to one physical card in one machine, so it belongs
-# only in the host-local env file below -- never in this repo-committed
-# unit. See config/llama-server.env's CUDA_VISIBLE_DEVICES comment for how
-# that value is obtained and why an ordinal is not sufficient.
+# DEVICE=CUDA0 is a stable convention any CUDA slot can share.
+# CUDA_VISIBLE_DEVICES has no default here, deliberately: the UUID it must
+# hold is specific to one physical card in one machine, so it belongs only in
+# the host-local env file. See config/llama-server.env.
+#
+# LLAMA_SERVER, STRATA_HOME and STRATA_CONFIG_DIR are slot-exec's inputs: the
+# binaries and configs it may run. A profile cannot set them (RESERVED_ENV in
+# manager/profiles.py). HOME points Strata's per-user state (it writes under
+# ~/.local/state/strata) at this unit's own writable StateDirectory.
 Environment=DEVICE=CUDA0
+Environment=LLAMA_SERVER=/opt/llama/bin/llama-server
+Environment=STRATA_HOME=/opt/strata/current
+Environment=STRATA_CONFIG_DIR=/etc/llama/strata
+Environment=HOME=/var/lib/llama-main
 
 # Huge pages for malloc. The prompt cache copies whole slot states (2 GB for a
 # long conversation) to and from host RAM on every switch; letting glibc back
@@ -52,12 +70,14 @@ Environment=DEVICE=CUDA0
 # redeploy of the unit carries it to a host whose env file already exists.
 Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1
 
-# Hard cap on host RAM: the 40 GiB prompt cache plus the ~3 GiB the process
-# measured above it. If memory ever grows past that, systemd kills and
-# restarts this slot instead of the kernel OOM killer picking a victim.
-# The model file's page cache counts toward it but is reclaimed before any
-# kill; the weights themselves live in VRAM.
-MemoryMax=48G
+# Hard cap on host RAM. llama.cpp: the 40 GiB prompt cache plus ~3 GiB above
+# it. Strata (Flash-Next IQ3_XXS, measured 2026-12-13): ~47 GiB anonymous
+# plus ~4 GiB shared, with ~26 GiB of page-cached experts on top that the
+# kernel reclaims before any kill. 48G would kill Strata at load; 64G leaves
+# ~12 GiB of headroom over its unreclaimable memory. If memory ever grows past
+# it, systemd kills and restarts this slot instead of the kernel OOM killer
+# picking a victim.
+MemoryMax=64G
 
 # The generated model env file: the manager renders this slot's section of
 # the current model's profile into it on every swap, so every model-specific
@@ -72,56 +92,93 @@ EnvironmentFile=/var/lib/llama-manager/main.env
 # file rather than here, so it's visible alongside the other tuning knobs.
 EnvironmentFile=/etc/llama/llama-server.env
 
-# Start llama-server with config from the env files.
+# slot-exec execs one of:
+#
+#   llama-server --host $HOST --port $PORT --device $DEVICE --parallel 1
+#       --cache-ram 40960 --slot-prompt-similarity 0.5 $MODEL_ARGS
+#   $STRATA_HOME/.venv/bin/python -E $STRATA_HOME/serve/server.py
+#       --engine strata --config $STRATA_CONFIG_DIR/$STRATA_RUN_CONFIG
+#       --host $HOST --port $PORT --offline
+#
+# The llama-server flags, unchanged from before this unit used slot-exec:
 # --host/--port: localhost only (manager handles external access)
 # --device: explicit CUDA device selector (fail-loud; no silent iGPU fallback)
-# --parallel: explicit slot count. NOTE it DIVIDES the context: --ctx-size is
-#   the total, split evenly across slots, so --parallel 2 halves what any single
-#   conversation can use. Verified on b11136: --ctx-size 8192 --parallel 2 gives
-#   "n_slots = 2, n_ctx_slot = 4096". This slot serves one agent at a time and
-#   wants the whole window, so it is 1. Raising it silently shrinks the usable
-#   context unless --ctx-size is raised to match. It also bounds how many
-#   concurrent conversations can each grow their own checkpoint stack at once.
-# --cache-ram 40960: keep up to 40 GiB of saved slot states (KV, recurrent
-#   state, checkpoints) in host RAM, so a conversation that loses the slot to
-#   another one resumes without re-processing its prompt. With opencode fanning
-#   out 8 subagents onto this one slot, replaying real transcripts took 1818 s
-#   with the cache off and 649 s with this config (2026-12-10, inferencelab).
-#   This was 0 after the 2026-07-04 OOM: the cap was then not enforced, and the
-#   cache grew to 23.6 GB on a 32 GB box. llama.cpp 6c487e2f7 (2026-07-07)
-#   evicts the oldest entries before allocating a new one, which build 11136
-#   includes; measured on this host the cache stopped at 40 GiB with process
-#   anon memory flat at 42.7 GiB. Saved states are never released when idle,
-#   only evicted, so a busy slot sits near the cap. MemoryMax= above is the
-#   backstop if anything outside the cache grows.
-# --slot-prompt-similarity 0.5: keep the slot for a request whose prompt
-#   shares at least half its tokens with the slot's, without saving to the
-#   cache. At 0 every request saves the whole state (about 2 s each on this
-#   host), which made single-agent use 21% slower; at 0.5 only real switches
-#   between conversations go through the cache.
-# $MODEL_ARGS: the whole per-model argument list, rendered by the manager from
-#   the model's profile on every swap. Deliberately NOT hardcoded here: the
-#   model-specific settings must travel with the model, not with the service
-#   definition. A hardcoded "--temp 0.2" set for gemma-4-26b outlived it and
-#   was silently applied to Qwen3.8-27B, which asks for 1.0.
-#
-#   IT MUST STAY UNBRACED. systemd word-splits $VAR but NOT ${VAR}: the braced
-#   form passes the whole string as ONE argument and llama-server rejects it.
-#   Verified on this host:
-#     $SA   -> [--temp] [1.0] [--top-k] [20]
-#     ${SA} -> [--temp 1.0 --top-k 20]        (single arg, wrong)
-ExecStart=/opt/llama/bin/llama-server \
-    --host ${HOST} \
-    --port ${PORT} \
-    --device ${DEVICE} \
-    --parallel 1 \
-    --cache-ram 40960 \
-    --slot-prompt-similarity 0.5 \
-    $MODEL_ARGS
+# --parallel 1: it DIVIDES the context: --ctx-size is the total, split evenly
+#   across slots (b11136: --ctx-size 8192 --parallel 2 gives n_ctx_slot 4096).
+#   This slot serves one agent at a time and wants the whole window.
+# --cache-ram 40960: keep up to 40 GiB of saved slot states in host RAM, so a
+#   conversation that loses the slot resumes without re-processing its
+#   prompt: 1818 s cache off, 649 s with it, replaying 8 subagents
+#   (2026-12-10). llama.cpp 6c487e2f7 evicts before allocating, so the cap
+#   holds; MemoryMax= above is the backstop.
+# --slot-prompt-similarity 0.5: keep the slot for a request sharing at least
+#   half its tokens with the slot's, without saving to the cache (at 0 every
+#   request saved ~2 s of state; single-agent use was 21% slower).
+# $MODEL_ARGS: the whole per-model argument list, rendered from the profile.
+#   slot-exec splits it on whitespace and never globs, as systemd split the
+#   unbraced $MODEL_ARGS this ExecStart used to pass.
+ExecStart=/opt/llama/bin/slot-exec
 
 # Auto-restart on crash with delay to prevent loops.
 Restart=on-failure
 RestartSec=5
+
+# Stop the whole cgroup. Strata's server runs its engine as a child process;
+# the default KillMode=control-group signals both. Never KillMode=process.
+
+# ---------------------------------------------------------------------------
+# Sandbox. Every directive here is enforced by the kernel, whatever the
+# engine's own flags say. tests/test_slot_unit.py fails if one goes missing.
+# ---------------------------------------------------------------------------
+
+# Network: answer the manager on loopback, reach nothing else. Not
+# PrivateNetwork=: the manager connects over the host's own loopback.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Filesystem: the whole OS, /opt (engines) and the model files read-only;
+# /home, /root and /run/user hidden; a private /tmp. The only writable path
+# is this slot's StateDirectory (/var/lib/llama-main, owned by _llama): logs,
+# Strata's per-user state and expert profile.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=llama-main
+UMask=0077
+
+# Devices: nothing but the basics (/dev/null, /dev/urandom, ...) plus the
+# NVIDIA control nodes. The slot's own card is added by the host drop-in.
+# Not PrivateDevices=, which would hide the GPU entirely.
+DevicePolicy=closed
+DeviceAllow=/dev/nvidiactl rw
+DeviceAllow=/dev/nvidia-uvm rw
+DeviceAllow=/dev/nvidia-uvm-tools rw
+
+# Privilege: no way up from inside the engine.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+# Kernel: nothing in either engine needs these. /proc/driver/nvidia stays
+# readable (ProtectKernelTunables= makes /proc/sys and /sys read-only, not
+# unreadable), which is also why there is no ProcSubset=pid: CUDA reads it.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+ProtectProc=invisible
+
+# Not yet, until the sandboxed trial shows they are safe with CUDA:
+# MemoryDenyWriteExecute=yes (the driver may map writable-executable memory)
+# and SystemCallFilter=@system-service (the driver's ioctls and mmaps).
 
 [Install]
 WantedBy=multi-user.target

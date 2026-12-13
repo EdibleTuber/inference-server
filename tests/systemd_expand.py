@@ -82,20 +82,28 @@ def _parse_environment(value: str) -> dict[str, str]:
     return env
 
 
+def unit_environment(unit_text: str, read_env_file: Callable[[str], str]) -> dict[str, str]:
+    """The environment systemd would give this unit's process: Environment=
+    and EnvironmentFile= in file order, a later assignment winning."""
+    env: dict[str, str] = {}
+    for key, value in service_directives(unit_text):
+        if key == "Environment":
+            env.update(_parse_environment(value))
+        elif key == "EnvironmentFile":
+            env.update(parse_env_file(read_env_file(value.lstrip("-"))))
+    return env
+
+
 def expand_exec_start(unit_text: str, read_env_file: Callable[[str], str]) -> list[str]:
     """The argv systemd would exec for this unit's ExecStart.
 
     read_env_file(path) returns the text of each EnvironmentFile= path; it
     should raise for any path the test does not expect the unit to load.
     """
-    env: dict[str, str] = {}
+    env = unit_environment(unit_text, read_env_file)
     command = None
     for key, value in service_directives(unit_text):
-        if key == "Environment":
-            env.update(_parse_environment(value))
-        elif key == "EnvironmentFile":
-            env.update(parse_env_file(read_env_file(value.lstrip("-"))))
-        elif key == "ExecStart":
+        if key == "ExecStart":
             if command is not None:
                 raise NotImplementedError("more than one ExecStart= is not modelled")
             command = value
@@ -114,3 +122,40 @@ def expand_exec_start(unit_text: str, read_env_file: Callable[[str], str]) -> li
             raise NotImplementedError(f"$NAME inside a word is not modelled: {word!r}")
         argv.append(re.sub(rf"\$\{{({_NAME})\}}", lambda m: env.get(m.group(1), ""), word))
     return argv
+
+
+#: Where scripts/slot-exec is installed; a unit whose ExecStart is exactly
+#: this runs the dispatcher (spec 2026-12-13-strata-engine-slot-design, s2).
+SLOT_EXEC_INSTALLED = "/opt/llama/bin/slot-exec"
+
+
+def exec_argv(unit_text: str, read_env_file: Callable[[str], str], workdir) -> list[str]:
+    """The argv the unit's engine finally runs with.
+
+    For a plain ExecStart, the expanded argv. For ExecStart=slot-exec, the
+    repo's scripts/slot-exec is run for real under /bin/sh with the unit's
+    environment, llama-server replaced by a recorder; the result is the
+    unit's LLAMA_SERVER followed by what the recorder received. Only the
+    llama engine is followed: a strata env raises.
+    """
+    import os
+    import subprocess
+    from pathlib import Path
+
+    argv = expand_exec_start(unit_text, read_env_file)
+    if argv != [SLOT_EXEC_INSTALLED]:
+        return argv
+    env = unit_environment(unit_text, read_env_file)
+    if env.get("ENGINE", "llama") != "llama":
+        raise NotImplementedError("exec_argv follows the llama engine only")
+    workdir = Path(workdir)
+    out = workdir / "exec_argv.out"
+    stub = workdir / "llama-server-recorder"
+    stub.write_text(f'#!/bin/sh\nfor a in "$@"; do echo "$a"; done > {out}\n')
+    stub.chmod(0o755)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "slot-exec"
+    result = subprocess.run(["/bin/sh", str(script)], env={**env, "PATH": os.defpath,
+                            "LLAMA_SERVER": str(stub)}, capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        raise AssertionError(f"slot-exec failed ({result.returncode}): {result.stderr}")
+    return [env["LLAMA_SERVER"], *out.read_text().splitlines()]

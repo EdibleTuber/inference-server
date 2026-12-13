@@ -68,6 +68,12 @@ RESERVED_ENV: frozenset[str] = frozenset(
      # of them could pick the binary or the config the slot execs.
      "ENGINE", "STRATA_RUN_CONFIG", "STRATA_HOME", "STRATA_CONFIG_DIR", "LLAMA_SERVER"})
 
+#: Env key prefixes a profile may not set: each can make an engine load code
+#: it was not shipped with (LD_PRELOAD, LD_LIBRARY_PATH, ... for either
+#: engine; PYTHONPATH, PYTHONSTARTUP, ... for Strata's server, which
+#: slot-exec also runs with python -E).
+_CODE_LOADING_PREFIXES: tuple[str, ...] = ("LD_", "PYTHON")
+
 #: The engines a profile may name. llama is the default when `engine` is absent.
 ENGINES: tuple[str, ...] = ("llama", "strata")
 
@@ -227,6 +233,10 @@ def _parse_env(name: str, where: str, body: dict) -> tuple[tuple[str, str], ...]
             raise ProfileError(
                 f"{where}.env key '{key}' starts with LLAMA_ARG_, which llama-server "
                 f"reads as a flag MODEL_ARGS would not show")
+        if key.startswith(_CODE_LOADING_PREFIXES):
+            raise ProfileError(
+                f"{where}.env key '{key}' could load code into the engine "
+                f"(LD_* for the dynamic loader, PYTHON* for Strata's interpreter)")
         _parse_token(name, f"{where}.env {key}", value)
     return tuple(sorted(raw.items()))
 

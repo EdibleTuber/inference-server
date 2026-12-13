@@ -132,7 +132,8 @@ class ServerState:
         # bad profile must not take inference down.
         if profiles is None:
             profiles = load_profiles(
-                config.profiles_dir, [sc.name for sc in config.slots], config.models_dir)
+                config.profiles_dir, [sc.name for sc in config.slots], config.models_dir,
+                config.strata_config_dir)
         self.profiles = profiles
         for error in self.profiles.errors.values():
             logger.error("profiles: %s", error)

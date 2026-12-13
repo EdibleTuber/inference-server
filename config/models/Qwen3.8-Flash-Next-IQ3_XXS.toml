@@ -1,0 +1,41 @@
+# Qwen3.8-Flash-Next, ISTA-DASLab GSQ-RCO IQ3_XXS, on Strata.
+#
+# 125B parameters, 6B active per token, 512 experts. The two shards are in
+# /opt/llama/models/Qwen3.8-Flash-Next-GSQ-RCO/IQ3_XXS/ (shard 1 sha256
+# 219ea929...d15, from ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF revision
+# ed59f920; shard 2 identical to the Coder IQ1_M shard 2). Strata reads them
+# through the pack in /mnt/secondary/strata-data/packs/iq3_xxs.
+#
+# Why this model on this engine (V100, measured 2026-12-12/13, same files on
+# both engines): an 8-agent coding replay took 625 s on Strata against
+# 1,076 s on llama.cpp; generation at 131K context 68.5 against 22.5 tok/s;
+# a cold 131K prefill ~1,500 against 140 tok/s. Recall 5/5 at 1K-131K on
+# both. Report: "Strata vs llama.cpp on the V100: Flash-Next and Inkling
+# benchmarks". It replaces Qwen3.8-27B as the main slot's default.
+#
+# Everything model-specific -- context (262144), the int8 KV cache, the
+# expert cache and the paths -- lives in the run config named below
+# (config/strata/, deployed to /etc/llama/strata/). Drafting is not: Strata's
+# server picks it at every start (serve/server.py engine_args, drafting.apply)
+# and here replaces the config's --mtp and --spec 4 with DFlash2 alone,
+# --spec 6, from /mnt/secondary/strata-data/dflash2 -- checked 2026-12-13 by
+# building the args from this config, which matched the running engine's. Its model_name, qwen3.8-flash-next-iq3_xxs, is this
+# profile's name under case-insensitive matching, as the manager requires.
+#
+# Pictures: the run config's "vision" section. Strata's GPU picture reader
+# (engine-cuda12/strata-vision, built for sm_70) starts with the first
+# picture, borrowing 2 GiB of the expert cache, and stops after 120 s idle,
+# when the cache takes it back. Measured 2026-12-13 on the V100: 1280x720 in
+# ~1.2 s of prompt time (12.5 s on the CPU reader), drawn text read
+# correctly at 448x320 to 1080p, decode 121 tok/s with or without the
+# reader. Pictures are capped at 1,024 tokens (the 27B took 2,042 at 1080p).
+#
+# Not yet verified: onboard.py verifies llama profiles only. The first swap
+# needs {"trial": true} until a strata verified table is added by hand
+# (spec 2026-12-13-strata-engine-slot-design.md, section 7).
+
+engine = "strata"
+home = "main"
+
+[slots.main]
+config = "qwen3.8-flash-next-iq3_xxs.json"

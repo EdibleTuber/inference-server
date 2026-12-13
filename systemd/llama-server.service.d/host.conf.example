@@ -1,0 +1,28 @@
+# /etc/systemd/system/llama-server.service.d/host.conf
+#
+# Host-specific part of the main slot's unit: which GPU it may open, and
+# where it runs. Copy to the path above, fill in from this host, then
+# sudo systemctl daemon-reload.
+#
+# The card: the device node whose minor number matches the slot's card.
+# Read it with:  nvidia-smi -q | grep -E "Product Name|Minor Number"
+# Minor numbers follow PCI order and can change when cards are added or
+# moved; re-check after any hardware change.
+#
+# inferencelab, 2026-12-13: V100 (main) is minor 0, P40 (egpu) is minor 1.
+
+[Service]
+DeviceAllow=/dev/nvidia0 rw
+
+# The folders the slot reads models from, under the mounts the unit hides
+# (TemporaryFileSystem=/mnt /media /srv). Read-only, and nothing else of
+# the disk: every file the engine can open is one a request could ask it
+# to read as an image. /opt/llama/models is a symlink to the first.
+BindReadOnlyPaths=/mnt/secondary/llama-models /mnt/secondary/strata-data
+
+# NUMA: keep the engine and its memory on the card's socket. The V100 is on
+# node 0 here; the measured runs (2026-12-12/13) pinned to it.
+# CPUAffinity= takes the node's CPUs: lscpu | grep "NUMA node0"
+NUMAPolicy=preferred
+NUMAMask=0
+CPUAffinity=0-11,24-35

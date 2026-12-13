@@ -1,0 +1,89 @@
+#!/bin/sh
+# scripts/slot-exec -- installed as /opt/llama/bin/slot-exec, a slot unit's ExecStart.
+#
+# Picks the slot's engine from ENGINE, which the manager renders into the
+# slot's generated model env file on every swap (manager/profiles.py,
+# render_model_env), and execs it. One unit per slot, one process: a swap
+# restarts the unit, so the old engine is gone before the new one starts and
+# two engines can never hold the same card.
+#
+#   ENGINE unset or llama: llama-server with the slot's fixed flags and the
+#     profile's $MODEL_ARGS -- the argv the unit's ExecStart used to build.
+#   ENGINE=strata: Strata's server, with the run config the profile names,
+#     always --offline.
+#   anything else: one line on stderr, exit 2, nothing exec'd.
+#
+# It must exec, never fork: systemd's main PID has to be the engine, so a
+# stop signals it and MemoryMax= accounts for it.
+#
+# Inputs (systemd sets them; the renderer may write only ENGINE,
+# MODEL_ARGS, STRATA_RUN_CONFIG and non-reserved keys -- see RESERVED_ENV):
+#   HOST PORT                      both engines
+#   DEVICE LLAMA_SERVER MODEL_ARGS llama
+#   STRATA_HOME STRATA_CONFIG_DIR STRATA_RUN_CONFIG   strata
+#
+# Spec: docs/superpowers/specs/2026-12-13-strata-engine-slot-design.md, s2.
+
+set -u
+
+die() {
+    printf 'slot-exec: %s\n' "$*" >&2
+    exit 2
+}
+
+need() {
+    # $1 is always a literal name from this file, never input.
+    eval "_v=\${$1-}"
+    [ -n "$_v" ] || die "$1 is not set"
+}
+
+case "${ENGINE:-llama}" in
+llama)
+    need HOST
+    need PORT
+    need DEVICE
+    need LLAMA_SERVER
+    # $MODEL_ARGS is split on whitespace, as systemd split the unbraced
+    # $MODEL_ARGS in the old ExecStart, and never globbed: set -f, and the
+    # default IFS. The renderer already refuses quotes, '$', backslashes
+    # and whitespace inside a token.
+    set -f
+    unset IFS
+    # shellcheck disable=SC2086
+    exec "$LLAMA_SERVER" \
+        --host "$HOST" \
+        --port "$PORT" \
+        --device "$DEVICE" \
+        --parallel 1 \
+        --cache-ram 40960 \
+        --slot-prompt-similarity 0.5 \
+        ${MODEL_ARGS-}
+    ;;
+strata)
+    need HOST
+    need PORT
+    need STRATA_HOME
+    need STRATA_CONFIG_DIR
+    need STRATA_RUN_CONFIG
+    # The profile parser already holds the name to [A-Za-z0-9][A-Za-z0-9._-]*.json;
+    # checked again here because this is where it becomes a path.
+    case "$STRATA_RUN_CONFIG" in
+    .* | */* | *[!A-Za-z0-9._-]*) die "STRATA_RUN_CONFIG '$STRATA_RUN_CONFIG' is not a bare file name" ;;
+    *.json) ;;
+    *) die "STRATA_RUN_CONFIG '$STRATA_RUN_CONFIG' is not a .json file name" ;;
+    esac
+    cd "$STRATA_HOME" || die "cannot enter STRATA_HOME '$STRATA_HOME'"
+    # -E: ignore PYTHON* variables, so nothing in the environment can put
+    # code on Strata's path. --offline is fixed: no MCP, no before_load, no
+    # image-URL fetches (serve/server.py refuses them under it).
+    exec "$STRATA_HOME/.venv/bin/python" -E "$STRATA_HOME/serve/server.py" \
+        --engine strata \
+        --config "$STRATA_CONFIG_DIR/$STRATA_RUN_CONFIG" \
+        --host "$HOST" \
+        --port "$PORT" \
+        --offline
+    ;;
+*)
+    die "unknown ENGINE '$ENGINE' (expected llama or strata)"
+    ;;
+esac

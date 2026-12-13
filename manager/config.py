@@ -156,6 +156,9 @@ class ManagerConfig:
         profiles_dir: Directory of per-model TOML profiles (the roster). Each
             swap renders its profile's section for the slot into the slot's
             generated model env file.
+        strata_config_dir: Directory of Strata run configs. A strata
+            profile's section names a file here; its model_name or an alias
+            must match the profile name (manager/profiles.py).
         supervisor_probe_interval: Seconds between the per-slot supervisor's
             probes, while the slot is idle, unhealthy or failed (Task 5, Q21).
         supervisor_failures: Consecutive failed probes that make a restart due
@@ -192,6 +195,7 @@ class ManagerConfig:
     restart_timeout: int = 150
     proxy_read_timeout: int = 1800
     profiles_dir: str = "/etc/llama/models.d"
+    strata_config_dir: str = "/etc/llama/strata"
     # The per-slot supervisor (Task 5, Q21).
     supervisor_probe_interval: float = 15.0
     supervisor_failures: int = 3
@@ -253,6 +257,7 @@ class ManagerConfig:
             restart_timeout=_int_env("RESTART_TIMEOUT", 150),
             proxy_read_timeout=_int_env("PROXY_READ_TIMEOUT", 1800),
             profiles_dir=os.getenv("PROFILES_DIR", "/etc/llama/models.d"),
+            strata_config_dir=os.getenv("STRATA_CONFIG_DIR", "/etc/llama/strata"),
             supervisor_probe_interval=_positive_finite_env(
                 "SUPERVISOR_PROBE_INTERVAL", 15.0
             ),

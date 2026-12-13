@@ -167,9 +167,18 @@ def onboard(
         print(f"no repo profile for '{model}': {profile_path} is missing")
         return 2
     try:
-        profile = load_profile(str(profile_path), slot_names, models_dir)
+        profile = load_profile(str(profile_path), slot_names, models_dir,
+                               os.getenv("STRATA_CONFIG_DIR", "/etc/llama/strata"))
     except ProfileError as exc:
         print(f"the repo profile is invalid: {exc}")
+        return 2
+    if profile.engine != "llama":
+        # The trial load and the verified table below are llama.cpp's (its
+        # build and commit). Strata onboarding writes strata_version and
+        # strata_commit instead; until it exists, verify a strata profile by
+        # hand (spec: 2026-12-13-strata-engine-slot-design.md, section 7).
+        print(f"'{profile.name}' is a {profile.engine} profile; onboard.py verifies "
+              f"llama profiles only")
         return 2
 
     if slot is None:

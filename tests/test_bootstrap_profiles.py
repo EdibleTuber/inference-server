@@ -29,6 +29,11 @@ keeps a 1024 MiB margin. Each ctx is the largest that real fit-on loads
 passed at -ub 1024: main 229376, egpu 155648. See those profiles' ctx_size
 comments for the load verdicts.
 
+Changed on 2026-12-13, deliberately: main's two changes above were reverted.
+Qwen3.8-27B is being retired (the V100 moves to Strata with Qwen3.8-Flash-
+Next), so its profile is back to 131072 with f16 KV and no -ub, as on main,
+until the cutover removes it. egpu keeps both changes.
+
 The gguf files are stubbed in tmp: these tests check the profiles, not the
 host's models dir.
 """
@@ -50,14 +55,12 @@ COMMON = "--jinja --ctx-checkpoints 4 --n-predict 32768"
 EXPECTED = {
     "Qwen3.8-27B-UD-Q6_K": {
         "home": "main",
-        "ctx": 229376,
+        "ctx": 131072,
         "sampling": "--temp 1.0 --top-k 20 --top-p 0.95 --min-p 0.0 "
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
         "flags": COMMON + " --spec-type draft-mtp --spec-draft-n-max 1"
                  f" --mmproj {MODELS}/Qwen3.8-27B-mmproj-F16.gguf"
-                 " --mmproj-device none"
-                 " --cache-type-k q8_0 --cache-type-v q8_0"
-                 " -ub 1024",
+                 " --mmproj-device none",
     },
     "Qwen3.6-35B-A3B-UD-IQ4_NL_XL": {
         "home": "egpu",

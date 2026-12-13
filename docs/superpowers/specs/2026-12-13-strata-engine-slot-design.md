@@ -120,10 +120,14 @@ in the cgroup; the design relies on that and the unit must not set
   EnvironmentFile lines, as `DEVICE` is today.
 - `MemoryMax=48G` must rise. Measured on the running Strata IQ3_XXS server:
   engine RSS 77.7 GB, of which anonymous 47.4 GB, shmem 4.3 GB and file-backed
-  26.0 GB (the page-cached experts, reclaimable). Proposed `MemoryMax=64G`
-  for main: anon plus shmem is about 52 GB, which leaves 12 GB of headroom
-  before page cache is pressed. Check the total against 128 GB once the
-  second slot is a 3060 with its own cache.
+  26.0 GB (the page-cached experts, reclaimable). `MemoryMax=80G` for main
+  (64G at first). The sandboxed trial (2026-12-13) showed Strata sizes its
+  conversation cache from this limit, not the host's RAM
+  (`strata_control/conversation_cache_size.py`): 64G left it the engine's
+  own 4,608 MiB against 28,416 MiB unconfined; 80G gives 12,032 MiB by the
+  same rule. The engine keeps 2.5 GiB of the limit free whatever the cache
+  holds. Check the total against 128 GB once the second slot is a 3060 with
+  its own cache.
 - `GGML_CUDA_DISABLE_GRAPHS` and the hugetlb tunable are harmless to Strata,
   so they stay unit-wide.
 - NUMA: the measured runs pinned to node 0. The unit gains

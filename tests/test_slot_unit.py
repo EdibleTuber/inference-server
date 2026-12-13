@@ -138,8 +138,9 @@ def test_execstart_is_the_dispatcher_alone():
 
 def test_memory_max_fits_strata():
     """48G killed nothing under llama.cpp but would kill Strata at load
-    (~51 GiB anonymous plus shared, measured 2026-12-13)."""
-    assert values("MemoryMax") == ["64G"]
+    (~51 GiB anonymous plus shared, measured 2026-12-13); 64G loaded but
+    starved Strata's conversation cache, which it sizes from this limit."""
+    assert values("MemoryMax") == ["80G"]
 
 
 def test_the_dispatcher_inputs_are_set_before_the_env_files():

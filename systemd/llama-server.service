@@ -73,11 +73,18 @@ Environment=GLIBC_TUNABLES=glibc.malloc.hugetlb=1
 # Hard cap on host RAM. llama.cpp: the 40 GiB prompt cache plus ~3 GiB above
 # it. Strata (Flash-Next IQ3_XXS, measured 2026-12-13): ~47 GiB anonymous
 # plus ~4 GiB shared, with ~26 GiB of page-cached experts on top that the
-# kernel reclaims before any kill. 48G would kill Strata at load; 64G leaves
-# ~12 GiB of headroom over its unreclaimable memory. If memory ever grows past
-# it, systemd kills and restarts this slot instead of the kernel OOM killer
+# kernel reclaims before any kill. 48G would kill Strata at load.
+#
+# Strata sizes its conversation cache (parked agent conversations, so a
+# returning agent is not prefilled again) from this limit, not from the
+# host's RAM (strata_control/conversation_cache_size.py): 64G left it the
+# engine's own 4,608 MiB (sandboxed trial, 2026-12-13); 80G gives 12,032 MiB
+# by the same rule (28,416 with no limit). The engine keeps 2.5 GiB of this
+# limit free whatever the cache holds (it reads the cgroup:
+# engine/src/core/conversation_memory.cpp). If memory ever grows past it,
+# systemd kills and restarts this slot instead of the kernel OOM killer
 # picking a victim.
-MemoryMax=64G
+MemoryMax=80G
 
 # The generated model env file: the manager renders this slot's section of
 # the current model's profile into it on every swap, so every model-specific

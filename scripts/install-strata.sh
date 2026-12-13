@@ -34,6 +34,14 @@ die() { code="$1"; shift; echo "install-strata: $*" >&2; exit "$code"; }
 SRC="$1"
 READER="$2"
 
+# Run under sudo, the checkout belongs to another user, and git refuses such
+# a repository ("dubious ownership") unless it is named safe. Named here, on
+# the command line, for this one checkout only: root's git config is left
+# alone and no other repository is trusted.
+[ -d "$SRC" ] || die 2 "$SRC is not a directory"
+SRC="$(cd "$SRC" && pwd -P)"
+git() { command git -c safe.directory="$SRC" "$@"; }
+
 git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1 || die 2 "$SRC is not a git checkout"
 if [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no -- terminal)" ]; then
   die 3 "uncommitted changes under $SRC/terminal: install a committed tree only"

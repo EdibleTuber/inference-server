@@ -132,3 +132,13 @@ def test_nothing_installed_is_group_or_world_writable(tmp_path, checkout):
     writable = [str(p) for p in [home, *home.rglob("*")]
                 if not p.is_symlink() and p.stat().st_mode & (stat.S_IWGRP | stat.S_IWOTH)]
     assert writable == []
+
+
+def test_a_checkout_owned_by_another_user_still_installs(tmp_path, checkout):
+    """Run under sudo, the checkout belongs to someone else, and git refuses
+    such a repository ("dubious ownership") unless told it is safe. Git's
+    own test switch makes it behave as if the owner differed."""
+    src, reader = checkout
+    r = _run(tmp_path, src, reader, GIT_TEST_ASSUME_DIFFERENT_OWNER="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (tmp_path / "opt-strata" / "current" / "serve" / "server.py").exists()

@@ -177,6 +177,10 @@ def measure_speed(url: str, prompt: str, gen: int, timeout: float,
         "n_predict": gen,
         "temperature": 0,
         "cache_prompt": False,      # prefill must be real, not a cache hit
+        # A model may end its turn at once on a filler prompt: Flash-Next did,
+        # at 32768 deep (2026-12-12), and generated 1 token, reported as 0 tok/s.
+        # Speed requests must generate exactly `gen` tokens to time anything.
+        "ignore_eos": True,
     }, timeout)
     t = r.get("timings") or {}
     dn, da = t.get("draft_n") or 0, t.get("draft_n_accepted") or 0
@@ -190,6 +194,7 @@ def measure_speed(url: str, prompt: str, gen: int, timeout: float,
             "n_predict": gen,
             "temperature": 0,
             "cache_prompt": True,
+            "ignore_eos": True,     # see the cold request above
         }, timeout)
         wt = w.get("timings") or {}
         if wt.get("predicted_per_second"):

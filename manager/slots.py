@@ -97,11 +97,12 @@ class SlotState:
     failed_reason: Optional[str] = None
     # The swap item the consumer finished most recently:
     # {"id","model","trial","outcome","message","at_utc","trigger",
-    # "request_id"}, outcome one of ok, already_loaded, fell_back (the swap
-    # failed and the slot fell back to its known-good model), failed;
-    # trigger "admin" or "request", request_id the request that queued it
-    # (design D8). None until the first finished swap; set only by the
-    # slot's queue consumer.
+    # "request_id"}, outcome one of ok, already_loaded, skipped (a
+    # request-queued swap whose every waiting client had gone, never run --
+    # design D7), fell_back (the swap failed and the slot fell back to its
+    # known-good model), failed; trigger "admin" or "request", request_id the
+    # request that queued it (design D8). None until the first finished swap;
+    # set only by the slot's queue consumer.
     last_swap: Optional[dict] = None
     # The supervisor's bookkeeping for this slot (Task 5, Q21): the
     # consecutive-failure count, the restart counters and the backoff.

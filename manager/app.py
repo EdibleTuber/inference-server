@@ -1025,6 +1025,46 @@ async def _process_request_item(server: "ServerState", config: ManagerConfig,
         await _wait_for_relay(relay, slot_name)
 
 
+async def _swap_is_abandoned(slot_name: str, item: dict) -> bool:
+    """Whether every request waiting on this queued swap has lost its client
+    (auto-swap design D7).
+
+    A request-queued swap exists to serve the requests recorded on it as
+    `dependents`: the one that queued it, and any that joined it later. When
+    the consumer reaches the swap and all of those clients have gone -- a
+    client that timed out is the usual case -- running it burns a minute of
+    load for nobody and then costs a second swap back for whoever arrives
+    next, so the swap is finished with outcome `skipped` instead of run.
+
+    Only a request-triggered swap is ever abandoned, and only on evidence:
+    an admin `POST /swap` was asked for by itself and is never skipped; a
+    dependent with no `Request` on it (an internal or test item) counts as
+    present; and a swap with no dependents recorded counts as wanted,
+    because a queued swap always has its request directly behind it (I3), so
+    an empty record means the bookkeeping is missing, not that nobody is
+    waiting.
+
+    `_client_is_gone` is looked up when it is called, as everywhere else it
+    is used (the tests patch the module attribute).
+    """
+    dependents: list = item.get("dependents") or []
+    if not dependents:
+        return False
+    for dependent in dependents:
+        request = dependent.get("request") if isinstance(dependent, dict) else None
+        if request is None or not await _client_is_gone(slot_name, request):
+            return False
+    # Every check above awaited, and while they ran this swap was still the
+    # slot's running_swap -- a request for its model could have joined it and
+    # recorded itself as a dependent (design D3). Re-read the record with no
+    # await between reading it and answering: a different or longer list means
+    # someone started waiting, and skipping would answer that request 409.
+    live = item.get("dependents")
+    if live is not dependents or len(live) != len(dependents):
+        return False
+    return True
+
+
 async def _run_swap_item(server: "ServerState", slot_name: str, item: dict) -> None:
     """Run one queued swap item (phase 5, Q12): the swap itself, then the
     outcome on the item, the slot's last_swap entry, the swap's line, and the
@@ -1034,6 +1074,11 @@ async def _run_swap_item(server: "ServerState", slot_name: str, item: dict) -> N
     the slot swapping while it runs. The already-loaded decision is made
     under that same held lock, one atomic step with the swap run, so a
     probe cannot land between the two and change the answer.
+
+    A request-queued swap nobody is still waiting for is not run at all: it
+    is decided before the swap_lock is taken (design D7), so a skipped swap
+    never makes /status report a swap that does not happen, and ends through
+    the same tail as any other outcome.
 
     Never raises except CancelledError: an unexpected exception still ends
     the item (a failed entry, a failed line, the event set), so the
@@ -1049,27 +1094,36 @@ async def _run_swap_item(server: "ServerState", slot_name: str, item: dict) -> N
     trigger: str = item.get("trigger") or "admin"
     request_id: str | None = item.get("request_id")
     try:
-        async with slot.swap_lock:
-            if not trial and slot.healthy and same_model(
-                    model_name, slot.loaded_model):
-                # The model was loaded while this item waited (something
-                # ahead of it in the queue swapped it in): nothing to
-                # run. Same condition as _ensure_model_on_slot_locked's
-                # shortcut, checked under the same held lock, so the
-                # two cannot disagree.
-                outcome, message = "already_loaded", None
-            else:
-                outcome, message = await server._ensure_model_on_slot_locked(
-                    slot_name, model_name, force=trial)
-                if outcome == "refused":
-                    # Unreachable for a queued item -- the endpoint
-                    # validated the profile and section before enqueuing.
-                    # If it happens anyway, answer it as a failed swap
-                    # with a plain message: nothing was stopped, so the
-                    # slot's state and queue were left alone.
-                    outcome = "failed"
-                    message = (f"Model swap failed on slot {slot_name}: "
-                               f"{model_name}")
+        if trigger == "request" and await _swap_is_abandoned(slot_name, item):
+            # D7: every client waiting on this swap has disconnected. No
+            # swap_lock, no _ensure_model_on_slot_locked, no state change:
+            # the slot keeps the model it has, and the item is finished like
+            # any other swap -- outcome on the item, last_swap, the line, the
+            # event. Its dependent requests are dequeued after it and
+            # answered client_gone by _process_request_item, as always.
+            outcome, message = "skipped", None
+        else:
+            async with slot.swap_lock:
+                if not trial and slot.healthy and same_model(
+                        model_name, slot.loaded_model):
+                    # The model was loaded while this item waited (something
+                    # ahead of it in the queue swapped it in): nothing to
+                    # run. Same condition as _ensure_model_on_slot_locked's
+                    # shortcut, checked under the same held lock, so the
+                    # two cannot disagree.
+                    outcome, message = "already_loaded", None
+                else:
+                    outcome, message = await server._ensure_model_on_slot_locked(
+                        slot_name, model_name, force=trial)
+                    if outcome == "refused":
+                        # Unreachable for a queued item -- the endpoint
+                        # validated the profile and section before enqueuing.
+                        # If it happens anyway, answer it as a failed swap
+                        # with a plain message: nothing was stopped, so the
+                        # slot's state and queue were left alone.
+                        outcome = "failed"
+                        message = (f"Model swap failed on slot {slot_name}: "
+                                   f"{model_name}")
         # What this swap ended as, recorded on the item: a request queued
         # behind it reads these to answer with the swap's failure instead of
         # a 409 (design D6). Stored before the event is set, so no waiter can
@@ -1372,7 +1426,11 @@ async def _route_and_wait(
     swap back. The decision and the queueing are one synchronous step
     (design D4): nothing may run between reading the slot's plan and the
     queue holding both items, or two requests can plan against the same state
-    and interleave. A slot without the setting takes the old path unchanged.
+    and interleave. A request that joins a swap already planned is recorded on
+    that swap as one of its dependents once its own enqueue has succeeded, so
+    the consumer can skip a swap nobody is waiting for (design D7) and a
+    request refused `queue_full` never keeps one alive. A slot without the
+    setting takes the old path unchanged.
     """
     decision, slot_name = await _validate_and_route(server, body, queued=True)
     if decision is not None and decision.code == "model_not_loaded":
@@ -1404,14 +1462,18 @@ async def _route_and_wait(
         # _request_swap_item and enqueue_all are all plain synchronous calls.
         model_name = body["model"]
         planned = slot.planned_swap()
+        joined: dict | None = None
         if same_model(model_name, slot.planned_model):
             # The slot already ends on this model -- its loaded one, or the
             # swap it is headed to: join it rather than queue another swap,
             # which is what keeps two requests for one unloaded model to one
             # swap (I4). "after_swap" is the swap this request waits through
             # (None when it waits through nothing), so the consumer can answer
-            # it with that swap's failure (D6).
+            # it with that swap's failure (D6), and `joined` is the same swap
+            # recorded as one of its dependents (D7) once the enqueue below
+            # succeeds.
             item["after_swap"] = planned
+            joined = planned
             batch = [item]
         else:
             swap_item = _request_swap_item(model_name, record)
@@ -1428,6 +1490,18 @@ async def _route_and_wait(
                 status=503, code="queue_full", message="Server busy",
                 slot_name=slot_name,
             )
+        if joined is not None:
+            # D7: this request is another client waiting on the swap it
+            # joined, so it is recorded on that swap -- only now, once its own
+            # enqueue has succeeded, because a request refused queue_full must
+            # never keep a swap alive. `joined` is the object the queue (or
+            # the consumer) holds, so the record is the one _run_swap_item
+            # reads. setdefault: a swap built by a path that records no
+            # dependents (the /swap endpoint's) still takes this one. The
+            # request that queued a swap is recorded with its own pair above,
+            # and a request that queued a swap of its own is never a dependent
+            # of the swap that happened to be planned before it.
+            joined.setdefault("dependents", []).append(item)
         # enqueue_all does not wake the consumer the way enqueue's callers do
         # (manager/queue.py is only the append); the pair would sit unread.
         slot.queue_event.set()

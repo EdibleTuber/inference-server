@@ -27,6 +27,10 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="${DEPLOY_DEST:-/opt/llama/manager}"
 PROFILES_DEST="${DEPLOY_PROFILES_DEST:-/etc/llama/models.d}"
+# Strata run configs (config/strata/*.json): a strata profile names one, and
+# the manager refuses the profile unless the deployed config exists and names
+# the same model. They ship, drift and validate together with the profiles.
+STRATA_DEST="${DEPLOY_STRATA_DEST:-/etc/llama/strata}"
 # Validator python: the deployed venv, overridable for tests (which point the
 # four DEPLOY_* paths at tmp and have no venv of their own).
 PY="${DEPLOY_PYTHON:-$DEST/venv/bin/python}"
@@ -185,12 +189,13 @@ if [ "$CHECK_ONLY" -ne 1 ] && \
 fi
 
 # The check above uses --untracked-files=no, so a profile dropped into
-# config/models/ but never committed would sail through it and ship
-# unreviewed. Only committed profiles ship; refuse the rest by name.
+# config/models/ (or a run config into config/strata/) but never committed
+# would sail through it and ship unreviewed. Only committed files ship;
+# refuse the rest by name.
 if [ "$CHECK_ONLY" -ne 1 ] && \
-   [ -n "$(git -C "$REPO" ls-files --others --exclude-standard -- 'config/models/*.toml')" ]; then
-  echo "refusing: untracked profiles in config/models/ (never committed):"
-  git -C "$REPO" ls-files --others --exclude-standard -- 'config/models/*.toml' |
+   [ -n "$(git -C "$REPO" ls-files --others --exclude-standard -- 'config/models/*.toml' 'config/strata/*.json')" ]; then
+  echo "refusing: untracked profiles or run configs (never committed):"
+  git -C "$REPO" ls-files --others --exclude-standard -- 'config/models/*.toml' 'config/strata/*.json' |
     sed 's/^/  /'
   exit 3
 fi
@@ -259,6 +264,27 @@ for dst in "$PROFILES_DEST"/*.toml; do
     drift=1
   fi
 done
+# Run configs drift exactly as profiles do, against STRATA_DEST.
+for src in "$REPO"/config/strata/*.json; do
+  [ -e "$src" ] || continue
+  base="$(basename "$src")"
+  a=$(sha256sum "$src" | cut -c1-12)
+  b=$(sha256sum "$STRATA_DEST/$base" 2>/dev/null | cut -c1-12 || true)
+  if [ "$a" = "$b" ]; then
+    printf '  %-22s current\n' "$base"
+  else
+    printf '  %-22s STALE (repo %s, deployed %s)\n' "$base" "$a" "${b:-absent}"
+    drift=1
+  fi
+done
+for dst in "$STRATA_DEST"/*.json; do
+  [ -e "$dst" ] || continue
+  base="$(basename "$dst")"
+  if [ ! -e "$REPO/config/strata/$base" ]; then
+    printf '  %-22s EXTRA (removed on deploy)\n' "$base"
+    drift=1
+  fi
+done
 
 echo
 # Validate the committed profiles right after the drift report, before ANY
@@ -267,7 +293,8 @@ echo
 # own per-profile error lines are shown, not swallowed.
 if ! PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$REPO" "$PY" \
      -P -m manager.profiles check "$REPO/config/models" \
-     --slots "$SLOTS" --models-dir "$MODELS_DIR"; then
+     --slots "$SLOTS" --models-dir "$MODELS_DIR" \
+     --strata-config-dir "$REPO/config/strata"; then
   echo "profile validation failed; not deploying"
   exit 5
 fi
@@ -327,6 +354,23 @@ fi
 install -m 644 -o "$OWNER" -g "$OWNER" "$REPO"/manager/*.py "$DEST"/
 install -m 644 -o "$OWNER" -g "$OWNER" "$REPO"/manager/requirements.txt "$REPO"/manager/requirements.lock "$DEST"/
 echo "  installed manager/*.py + requirements.txt + requirements.lock"
+
+# Run configs before profiles: a strata profile is only valid with its
+# config in place (the manager reloads both on the restart below).
+install -d -m 755 "$STRATA_DEST"
+for src in "$REPO"/config/strata/*.json; do
+  [ -e "$src" ] || continue
+  install -m 644 -o root -g root "$src" "$STRATA_DEST"/
+done
+echo "  installed config/strata/*.json -> $STRATA_DEST"
+for dst in "$STRATA_DEST"/*.json; do
+  [ -e "$dst" ] || continue
+  base="$(basename "$dst")"
+  if [ ! -e "$REPO/config/strata/$base" ]; then
+    rm -f -- "$dst"
+    echo "  removed $base (no longer in the repo)"
+  fi
+done
 
 install -d -m 755 "$PROFILES_DEST"
 for src in "$REPO"/config/models/*.toml; do

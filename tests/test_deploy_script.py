@@ -49,7 +49,7 @@ def _clone(tmp_path):
     # Its roster is GOOD alone: the shipped profiles have no gguf in tmp and
     # name slots these tests do not configure.
     subprocess.run(["git", "-C", str(clone), "rm", "-q", "-r", "--ignore-unmatch",
-                    "config/models"], check=True)
+                    "config/models", "config/strata"], check=True)
     _commit(clone, {
         "scripts/deploy-manager.sh": (REPO / "scripts" / "deploy-manager.sh").read_text(encoding="utf-8"),
         f"config/models/{GOOD}.toml": _profile("main"),
@@ -66,6 +66,7 @@ def _run_script(clone, *args, tmp_path, mgr_env="SLOTS=main\n", **overrides):
            "DEPLOY_DEST": str(tmp_path / "dest"),
            "DEPLOY_MGR_ENV": str(tmp_path / "manager.env"),
            "DEPLOY_PROFILES_DEST": str(tmp_path / "models.d"),
+           "DEPLOY_STRATA_DEST": str(tmp_path / "strata.d"),
            "DEPLOY_MODELS_DIR": str(tmp_path / "models"),
            "DEPLOY_PYTHON": sys.executable}
     env.update({k: str(v) for k, v in overrides.items() if v is not None})
@@ -93,6 +94,10 @@ def _deploy_everything(clone, tmp_path):
     profiles.mkdir(exist_ok=True)
     for src in (clone / "config" / "models").glob("*.toml"):
         shutil.copy(src, profiles / src.name)
+    configs = tmp_path / "strata.d"
+    configs.mkdir(exist_ok=True)
+    for src in (clone / "config" / "strata").glob("*.json"):
+        shutil.copy(src, configs / src.name)
 
 
 def _line(out: str, name: str) -> str:
@@ -342,3 +347,77 @@ def test_check_never_writes_a_stamp_but_says_how_to_get_one(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert not (tmp_path / "dest" / "DEPLOYED_FROM").exists()
     assert "sudo" in r.stdout and "stamp" in r.stdout
+
+
+# --- Strata run configs: shipped, drift-checked and validated with profiles ----
+
+STRATA = "Strata-Model-Q3"
+RUN_CONFIG = "strata-model-q3.json"
+
+
+def _strata_files(model_name: str = STRATA.lower()) -> dict[str, str]:
+    return {
+        f"config/models/{STRATA}.toml":
+            f'engine = "strata"\nhome = "main"\n\n[slots.main]\nconfig = "{RUN_CONFIG}"\n',
+        f"config/strata/{RUN_CONFIG}": f'{{"model_name": "{model_name}", "aliases": []}}\n',
+    }
+
+
+def test_a_strata_profile_and_its_config_are_clean_when_deployed(tmp_path):
+    clone = _clone(tmp_path)
+    _commit(clone, _strata_files())
+    _deploy_everything(clone, tmp_path)
+    r = _run_script(clone, "--check", tmp_path=tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "current" in _line(r.stdout, RUN_CONFIG)
+    assert "current" in _line(r.stdout, f"{STRATA}.toml")
+
+
+def test_an_undeployed_run_config_is_drift(tmp_path):
+    clone = _clone(tmp_path)
+    _commit(clone, _strata_files())
+    _deploy_everything(clone, tmp_path)
+    (tmp_path / "strata.d" / RUN_CONFIG).unlink()
+    r = _run_script(clone, "--check", tmp_path=tmp_path)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "absent" in _line(r.stdout, RUN_CONFIG)
+
+
+def test_a_run_config_edited_on_the_host_is_drift(tmp_path):
+    clone = _clone(tmp_path)
+    _commit(clone, _strata_files())
+    _deploy_everything(clone, tmp_path)
+    (tmp_path / "strata.d" / RUN_CONFIG).write_text('{"model_name": "other"}\n')
+    r = _run_script(clone, "--check", tmp_path=tmp_path)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "STALE" in _line(r.stdout, RUN_CONFIG)
+
+
+def test_a_run_config_left_behind_on_the_host_is_drift(tmp_path):
+    clone = _clone(tmp_path)
+    _deploy_everything(clone, tmp_path)
+    (tmp_path / "strata.d" / "gone.json").write_text("{}\n")
+    r = _run_script(clone, "--check", tmp_path=tmp_path)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "EXTRA (removed on deploy)" in _line(r.stdout, "gone.json")
+
+
+def test_a_strata_profile_is_validated_against_the_repos_run_config(tmp_path):
+    """The validator must read config/strata/ from the checkout: with no
+    --strata-config-dir it would look in /etc/llama/strata and judge the
+    host, not the commit being deployed."""
+    clone = _clone(tmp_path)
+    _commit(clone, _strata_files(model_name="some-other-model"))
+    _deploy_everything(clone, tmp_path)
+    r = _run_script(clone, "--check", tmp_path=tmp_path)
+    assert r.returncode == 5, r.stdout + r.stderr
+    assert "some-other-model" in r.stdout + r.stderr
+
+
+def test_deploy_refuses_an_untracked_run_config(tmp_path):
+    clone = _clone(tmp_path)
+    (clone / "config" / "strata").mkdir(exist_ok=True)
+    (clone / "config" / "strata" / "stray.json").write_text("{}\n")
+    r = _run_script(clone, tmp_path=tmp_path)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "stray.json" in r.stdout

@@ -1,0 +1,34 @@
+# Inkling-2-Mini, Unsloth UD-Q4_K_M GGUF, on Strata's Inkling engine.
+#
+# One 16.6 GB file, /mnt/secondary/llama-models/Inkling-2-Mini-strata/
+# Inkling-2-Mini-UD-Q4_K_M.gguf, read through the tokenizer pack in
+# /mnt/secondary/strata-data/packs/inkling-2-mini-ud-q4_k_m. The engine is a
+# separate Strata binary (engine-inkling2/strata-inkling, built in the same
+# checkout as the main engine and installed beside it by
+# scripts/install-strata.sh).
+#
+# Why on main (decided 2026-12-13): it ran on the V100 in the Strata
+# benchmarks (~17.5 GB of VRAM: 13.8 GB of experts, the rest runner and
+# K/V), and the egpu slot is still a llama.cpp unit. It swaps with
+# Flash-Next on main (auto-swap, SLOT_MAIN_AUTO_SWAP=1). An [slots.egpu]
+# section comes with the egpu/3060 move to Strata; the editor-group agents
+# stay off it until then, so planner and editor do not swap the card on
+# every handoff.
+#
+# Everything model-specific -- context (131072), the expert budget
+# (--vram-experts-gb 13.82, the benchmark's), drafting off, and the disk
+# conversation cache (8 GB under the slot's state directory; Strata's
+# launcher would otherwise put it in $HOME) -- lives in the run config named
+# below (config/strata/, deployed to /etc/llama/strata/). Its model_name,
+# inkling-2-mini-ud-q4_k_m, is this profile's name under case-insensitive
+# matching, as the manager requires.
+#
+# Not yet verified: the first swap needs {"trial": true}; the verified table
+# is then added by hand (spec 2026-12-13-strata-engine-slot-design.md,
+# section 7), as for Flash-Next.
+
+engine = "strata"
+home = "main"
+
+[slots.main]
+config = "inkling-2-mini-ud-q4_k_m.json"

@@ -137,8 +137,10 @@ in the cgroup; the design relies on that and the unit must not set
 
 ### 4. Installing Strata
 
-- A pinned, root-owned checkout at `/opt/strata/<commit>`, `current` a
-  symlink to it. The engine is built there with the gcc-13 toolchain fix and
+- A pinned, root-owned install at `/opt/strata/<commit>-<build id>` (the
+  build id a digest of the installed engines, reader and their BUILD.json
+  files, so a rebuild of the same commit installs beside the old tree;
+  `scripts/install-strata.sh`), `current` a symlink to it. The engine is built there with the gcc-13 toolchain fix and
   the Inkling `-DSTRATA_EXPERIMENTAL_SM60=ON` / AMX-header workaround
   (recorded in memory `strata-adoption`). Never Strata's self-updating
   launcher.

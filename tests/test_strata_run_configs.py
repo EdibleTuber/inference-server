@@ -20,7 +20,13 @@ STRATA_HOME = next(v.split("=", 1)[1] for k, v in UNIT
                    if k == "Environment" and v.startswith("STRATA_HOME="))
 
 #: Engine flags whose value is a path the engine WRITES.
-WRITE_FLAGS = ("--conversation-spill-dir", "--expert-profile-save")
+WRITE_FLAGS = ("--conversation-spill-dir", "--expert-profile-save", "--conversation-cache-dir")
+
+#: Where each engine writes conversations to disk, by its own flag name. Without
+#: it the main engine spills next to its pack, and Strata's launcher points the
+#: Inkling engine at $HOME (serve/inkling_kind.py) -- both outside the state
+#: directory, so a config must set its engine's flag explicitly.
+DISK_CACHE_FLAGS = ("--conversation-spill-dir", "--conversation-cache-dir")
 
 
 def flag_value(args: list[str], flag: str) -> str | None:
@@ -38,8 +44,8 @@ def test_every_write_lands_in_the_state_directory(path):
     for flag in WRITE_FLAGS:
         if (v := flag_value(cfg["args"], flag)) is not None:
             writes[flag] = v
-    assert "--conversation-spill-dir" in writes, (
-        "without it the engine spills next to its pack, outside the state directory")
+    assert any(f in writes for f in DISK_CACHE_FLAGS), (
+        "without its disk-cache flag the engine writes conversations outside the state directory")
     for what, p in writes.items():
         assert p == STATE or p.startswith(STATE + "/"), (what, p)
 

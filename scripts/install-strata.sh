@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install a built Strata checkout to /opt/strata/<commit> and point
+# Install a built Strata checkout to /opt/strata/<commit>-<build id> and point
 # /opt/strata/current at it (the slot unit's STRATA_HOME).
 #
 #   sudo scripts/install-strata.sh <strata checkout> <strata-vision binary>
@@ -12,15 +12,25 @@
 #   - engine-cuda12/strata-vision: the picture reader, built separately
 #     (tools/vision, CUDA, sm_70). Strata's setup puts it beside the engine,
 #     and the run configs name it there.
+#   - engine-inkling2/strata-inkling and its BUILD.json: the Inkling engine
+#     built in the same checkout, put beside the other engines.
 #   - .venv: made here, from the checkout's pinned requirements.txt.
 #
-# An install directory is never changed after it is made: a second install
-# of the same commit is refused, so `current` always names a tree whose
+# The directory is named <commit>-<build id>: the commit it was installed from,
+# and the first 12 hex digits of a sha256 taken over the five build outputs (the
+# engine, its BUILD.json, the reader, the Inkling engine, its BUILD.json). So a
+# rebuild of the same commit installs beside the old tree rather than being
+# refused, and each tree's name says which build is in it: `current` can move to
+# the new build while the old tree stays exactly as PROVENANCE describes it.
+#
+# An install directory is never changed after it is made: an install of the same
+# commit and the same build is refused, so `current` always names a tree whose
 # PROVENANCE is true. Root-owned and not writable by the slot, which runs
 # whatever is in it.
 #
-# Exit codes: 0 installed, 2 bad arguments, 3 checkout not clean or already
-# installed, 4 build output missing, 5 the venv could not be made.
+# Exit codes: 0 installed, 2 bad arguments, 3 checkout not clean or that build
+# already installed, 4 build output missing or not executable, 5 the venv could
+# not be made.
 set -euo pipefail
 
 ROOT="${STRATA_ROOT:-/opt/strata}"
@@ -47,15 +57,28 @@ if [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no -- terminal)" ]
   die 3 "uncommitted changes under $SRC/terminal: install a committed tree only"
 fi
 COMMIT="$(git -C "$SRC" rev-parse HEAD)"
-DEST="$ROOT/$COMMIT"
-[ ! -e "$DEST" ] || die 3 "$DEST exists: an install is never changed in place"
 
 ENGINE="$SRC/terminal/engine-cuda12/strata"
 BUILD_JSON="$SRC/terminal/engine-cuda12/BUILD.json"
-for f in "$ENGINE" "$BUILD_JSON" "$READER"; do
+INKLING="$SRC/terminal/engine-inkling2/strata-inkling"
+INKLING_BUILD_JSON="$SRC/terminal/engine-inkling2/BUILD.json"
+for f in "$ENGINE" "$BUILD_JSON" "$READER" "$INKLING" "$INKLING_BUILD_JSON"; do
   [ -f "$f" ] || die 4 "missing build output: $f"
 done
-[ -x "$ENGINE" ] && [ -x "$READER" ] || die 4 "the engine and the reader must be executable"
+[ -x "$ENGINE" ] && [ -x "$READER" ] && [ -x "$INKLING" ] ||
+  die 4 "the engines and the reader must be executable"
+
+# The build id, named only after every build output has been checked: a missing
+# one is refused before any tree exists. It is a digest over the five outputs'
+# own digests, one per line in a fixed order -- so it commits to each output
+# separately, and only to their contents: the same build from another checkout
+# path, or a reader passed by another path, is the same install.
+BUILD_ID="$(sha256sum "$ENGINE" "$BUILD_JSON" "$READER" "$INKLING" "$INKLING_BUILD_JSON" |
+  cut -d' ' -f1 | sha256sum)"
+BUILD_ID="${BUILD_ID:0:12}"
+NAME="$COMMIT-$BUILD_ID"
+DEST="$ROOT/$NAME"
+[ ! -e "$DEST" ] || die 3 "$DEST exists: an install is never changed in place"
 
 # From here a failure leaves a partial tree: remove it, so a retry is not
 # refused as "exists" and `current` can never be pointed at it.
@@ -64,10 +87,12 @@ trap cleanup ERR
 
 install -d -m 755 "$ROOT" "$DEST"
 git -C "$SRC" archive --format=tar HEAD terminal | tar -x -C "$DEST" --strip-components=1
-install -d -m 755 "$DEST/engine-cuda12"
+install -d -m 755 "$DEST/engine-cuda12" "$DEST/engine-inkling2"
 install -m 755 "$ENGINE" "$DEST/engine-cuda12/strata"
 install -m 644 "$BUILD_JSON" "$DEST/engine-cuda12/BUILD.json"
 install -m 755 "$READER" "$DEST/engine-cuda12/strata-vision"
+install -m 755 "$INKLING" "$DEST/engine-inkling2/strata-inkling"
+install -m 644 "$INKLING_BUILD_JSON" "$DEST/engine-inkling2/BUILD.json"
 
 # Made at its final path: a venv records its own location, so one made
 # elsewhere and moved would carry the wrong one.
@@ -81,8 +106,10 @@ fi
 
 {
   echo "commit $COMMIT"
+  echo "build $BUILD_ID"
   echo "installed $(date -u '+%Y-%m-%dT%H:%M:%SZ') from $SRC"
   (cd "$DEST/engine-cuda12" && sha256sum strata strata-vision BUILD.json)
+  (cd "$DEST/engine-inkling2" && sha256sum strata-inkling BUILD.json)
   echo "python $("$DEST/.venv/bin/python" -c 'import sys; print(sys.version.split()[0])')"
   "$DEST/.venv/bin/python" -m pip freeze --disable-pip-version-check
 } > "$DEST/PROVENANCE"
@@ -92,7 +119,7 @@ chmod -R go-w,a+rX "$DEST"
 trap - ERR
 
 # Swap `current` in one rename, so the slot never sees it missing.
-ln -sfn "$COMMIT" "$ROOT/current.new"
+ln -sfn "$NAME" "$ROOT/current.new"
 mv -Tf "$ROOT/current.new" "$ROOT/current"
-echo "installed $DEST; $ROOT/current -> $COMMIT"
+echo "installed $DEST; $ROOT/current -> $NAME"
 echo "Restart the slot to run it: sudo systemctl restart llama-server"

@@ -208,6 +208,18 @@ def test_a_missing_or_malformed_config_is_refused(dirs, content):
     assert "flash.json" in str(exc.value)
 
 
+def test_aliases_that_are_not_a_list_are_refused_even_when_the_name_matches(dirs):
+    """The malformed case above names another model too, so it is refused
+    whether or not aliases are checked (the mutation run showed it). Here the
+    name matches: only the aliases check stands in the way. A string would
+    otherwise be iterated one character at a time."""
+    profiles, models, configs = dirs
+    (configs / "flash.json").write_text('{"model_name": "%s", "aliases": "%s"}' % (NAME, NAME))
+    with pytest.raises(ProfileError) as exc:
+        load_profile(write_profile(profiles), SLOTS, str(models), strata_config_dir=str(configs))
+    assert "aliases" in str(exc.value)
+
+
 def test_a_strata_profile_without_a_config_dir_is_refused(dirs):
     profiles, models, configs = dirs
     write_config(configs, NAME)

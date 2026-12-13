@@ -170,10 +170,17 @@ def test_an_unknown_engine_execs_nothing(llama, strata, tmp_path, engine):
     assert not (tmp_path / "pwned").exists()
 
 
+@pytest.mark.parametrize("how", ["unset", "empty"])
 @pytest.mark.parametrize("var", ["HOST", "PORT", "DEVICE", "LLAMA_SERVER"])
-def test_llama_needs_each_input(llama, tmp_path, var):
+def test_llama_needs_each_input(llama, tmp_path, var, how):
+    """Unset alone is caught by `set -u` before the script's own check runs
+    (the mutation run showed the check could go unnoticed); an empty value
+    passes `set -u` and only the check stops it."""
     env, out = llama
-    del env[var]
+    if how == "unset":
+        del env[var]
+    else:
+        env[var] = ""
     result, _ = run_slot_exec(env, tmp_path)
     assert result.returncode == 2
     assert var in result.stderr

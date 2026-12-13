@@ -63,6 +63,9 @@ class SlotConfig:
     queue_limit: int
     device: str | None = None
     model_env_file: str | None = None   # generated model env file the swap rewrites
+    # SLOT_<NAME>_AUTO_SWAP, 0 or 1 (auto-swap design D1): 1 lets a chat request
+    # for a model loaded nowhere swap this slot. Off unless the variable says 1.
+    auto_swap: bool = False
 
 
 def _lookup(getenv, name: str, field: str, default):
@@ -96,6 +99,18 @@ def _as_int(raw, source: str):
         ) from None
 
 
+def _as_flag(raw, source: str) -> bool:
+    """Exactly 0 or 1; unset is off (auto-swap design D1). A malformed value
+    refuses to start the manager, as a malformed port does -- and an empty or
+    space-padded value is malformed on purpose, so a stray space in the env
+    file cannot quietly turn a setting on."""
+    if raw is None or raw == "0":
+        return False
+    if raw == "1":
+        return True
+    raise ValueError(f"Configuration error: {source}={raw!r} must be 0 or 1")
+
+
 def build_slots(getenv=os.getenv) -> tuple[SlotConfig, ...]:
     """Build the ordered slot list. getenv is injectable so tests need no monkeypatching."""
     raw_names = getenv("SLOTS") or ",".join(DEFAULT_SLOTS)
@@ -124,5 +139,9 @@ def build_slots(getenv=os.getenv) -> tuple[SlotConfig, ...]:
             queue_limit=_as_int(ql_raw, ql_src),
             device=getenv(f"SLOT_{name.upper()}_DEVICE"),
             model_env_file=f"{getenv('MODEL_ENV_DIR') or '/var/lib/llama-manager'}/{name}.env",
+            # Read directly, not through _lookup: AUTO_SWAP has no legacy
+            # LLAMA_SERVER_* name and no default -- unset is off (design D1).
+            auto_swap=_as_flag(getenv(f"SLOT_{name.upper()}_AUTO_SWAP"),
+                               f"SLOT_{name.upper()}_AUTO_SWAP"),
         ))
     return tuple(slots)

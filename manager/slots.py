@@ -129,6 +129,16 @@ class SlotState:
     # before the consumer calls the backend until the response is complete; a
     # relayed stream stays in flight until its closer runs.
     in_flight: dict = field(default_factory=dict)
+    # This slot's SLOT_<NAME>_AUTO_SWAP setting (auto-swap design D1): a chat
+    # request for a model loaded nowhere may swap this slot. Read from the
+    # slot's configuration at startup and never written afterwards.
+    auto_swap: bool = False
+    # The swap item this slot's queue consumer is running (design D3): once
+    # dequeued it is no longer in the queue while loaded_model still names the
+    # model being swapped away from, so "what this slot is headed to" reads the
+    # queue, then this, then loaded_model. Set and cleared by the slot's own
+    # consumer only (Task 3); declared here.
+    running_swap: Optional[dict] = None
     # The probe handshake with this slot's consumer (phase 5, Q19):
     # request_probe() arms it and wakes the consumer; finish_probe() is the
     # consumer's half of the protocol and the only thing that ends the wait.

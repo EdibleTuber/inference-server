@@ -118,6 +118,7 @@ class ServerState:
                 systemd_unit=sc.systemd_unit,
                 queue=RequestQueue(max_size=sc.queue_limit),
                 model_env_file=sc.model_env_file,
+                auto_swap=sc.auto_swap,
             )
 
         # One swapper per slot. Attach dynamically to avoid circular import

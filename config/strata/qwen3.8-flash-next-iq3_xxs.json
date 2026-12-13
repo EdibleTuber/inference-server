@@ -73,5 +73,13 @@
   "--conversation-spill-dir",
   "/var/lib/llama-main/conversation-spill"
  ],
- "state_epoch": 1
+ "state_epoch": 1,
+ "vision": {
+  "exe": "/opt/strata/current/engine-cuda12/strata-vision",
+  "cpu_exe": "/opt/strata/current/engine-cuda12/strata-vision",
+  "mmproj": "/mnt/secondary/strata-data/models/mmproj-Qwen3.8-Flash-Next-BF16.gguf",
+  "model": "/opt/llama/models/Qwen3.8-Flash-Next-GSQ-RCO/IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+  "gpu": true,
+  "max_tokens": 1024
+ }
 }

@@ -50,6 +50,11 @@ def test_the_engine_and_its_bundled_data_come_from_strata_home(path):
     assert cfg["exe"].startswith(STRATA_HOME + "/")
     if (profile := flag_value(cfg["args"], "--expert-profile")) is not None:
         assert profile.startswith(STRATA_HOME + "/")
+    # The picture reader is a second program the server starts: it must come
+    # from the same root-owned install as the engine, never from a build tree.
+    for key in ("exe", "cpu_exe"):
+        if key in cfg.get("vision", {}):
+            assert cfg["vision"][key].startswith(STRATA_HOME + "/"), key
 
 
 @pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
@@ -72,3 +77,19 @@ def test_every_config_is_named_by_a_profile(path):
     """A run config no profile names would be deployed and never used."""
     profiles = (REPO / "config" / "models").glob("*.toml")
     assert any(f'config = "{path.name}"' in p.read_text() for p in profiles), path.name
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_a_vision_config_is_the_trialled_shape(path):
+    """The shape run on the V100 on 2026-12-13: the GPU reader, started with
+    the first picture (Strata adds --vision, elastic and vram_elastic itself:
+    serve/server.py 4116, 9660-9691), and a 1,024-token picture cap. --vision
+    stays out of "args": with it there, Strata skips the branch that also sets
+    the 700 MiB reserve, which is not the configuration that was measured."""
+    vision = json.loads(path.read_text()).get("vision")
+    if vision is None:
+        pytest.skip("no vision section")
+    assert vision["gpu"] is True
+    assert vision["max_tokens"] == 1024
+    assert vision["model"] == flag_value(json.loads(path.read_text())["args"], "--native")
+    assert "--vision" not in json.loads(path.read_text())["args"]

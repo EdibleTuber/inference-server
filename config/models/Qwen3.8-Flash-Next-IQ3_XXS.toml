@@ -22,7 +22,13 @@
 # building the args from this config, which matched the running engine's. Its model_name, qwen3.8-flash-next-iq3_xxs, is this
 # profile's name under case-insensitive matching, as the manager requires.
 #
-# Text only: no image input (Strata reports input modalities ["text"]).
+# Pictures: the run config's "vision" section. Strata's GPU picture reader
+# (engine-cuda12/strata-vision, built for sm_70) starts with the first
+# picture, borrowing 2 GiB of the expert cache, and stops after 120 s idle,
+# when the cache takes it back. Measured 2026-12-13 on the V100: 1280x720 in
+# ~1.2 s of prompt time (12.5 s on the CPU reader), drawn text read
+# correctly at 448x320 to 1080p, decode 121 tok/s with or without the
+# reader. Pictures are capped at 1,024 tokens (the 27B took 2,042 at 1080p).
 #
 # Not yet verified: onboard.py verifies llama profiles only. The first swap
 # needs {"trial": true} until a strata verified table is added by hand

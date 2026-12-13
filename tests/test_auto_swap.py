@@ -490,6 +490,30 @@ async def test_t11_an_unverified_home_section_is_not_auto_swapped(app, client, w
 
 
 @pytest.mark.asyncio
+async def test_t11_a_request_never_queues_a_swap_back_to_an_unverified_pair(app, client, world):
+    """U is loaded on main, as a trial /swap leaves it, but (U, main) is not
+    verified. Once a swap away is planned, a request for U must not queue a
+    non-trial swap back to U (I5, D9; the swap-back path must pass the same
+    D1/D2 checks as a fresh auto-swap): it waits its turn and gets today's 409.
+    Found in review of Tasks 3-4; fails on db164a6."""
+    main = _server(app).slots["main"]
+    main.loaded_model, main.healthy = "test-model-unverified", True
+    world.backend_gate = asyncio.Event()
+    async with running(_server(app)):
+        a = asyncio.create_task(chat(client, "a", "test-model-unverified"))
+        await until(lambda: "backend:a:start" in world.order, what="a in flight")
+        b = asyncio.create_task(chat(client, "b", Q8))
+        await until(lambda: len(_queued(_server(app))) == 2, what="swap + b queued")
+        c = asyncio.create_task(chat(client, "c", "test-model-unverified"))
+        await until(lambda: len(_queued(_server(app))) >= 3, what="c queued")
+        world.backend_gate.set()
+        ra, rb, rc = await asyncio.wait_for(asyncio.gather(a, b, c), 5)
+    assert ra.status_code == 200 and rb.status_code == 200, (ra.text, rb.text)
+    assert _swaps(world) == [Q8]
+    assert rc.status_code == 409 and rc.json()["error"]["type"] == "model_not_loaded", rc.text
+
+
+@pytest.mark.asyncio
 async def test_t12_a_model_loaded_on_another_slot_is_routed_there_without_a_swap(app, client, world):
     egpu = _server(app).slots["egpu"]
     egpu.loaded_model, egpu.healthy = Q8, True

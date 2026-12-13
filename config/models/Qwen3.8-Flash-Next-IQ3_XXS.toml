@@ -30,12 +30,20 @@
 # correctly at 448x320 to 1080p, decode 121 tok/s with or without the
 # reader. Pictures are capped at 1,024 tokens (the 27B took 2,042 at 1080p).
 #
-# Not yet verified: onboard.py verifies llama profiles only. The first swap
-# needs {"trial": true} until a strata verified table is added by hand
-# (spec 2026-12-13-strata-engine-slot-design.md, section 7).
+# Verified 2026-12-13 by a trial swap through the deployed manager (22d0bab):
+# POST /swap {"trial": true} landed "ok" in 70 s and the slot answered a chat.
+# onboard.py verifies llama profiles only, so the table at the end was written
+# by hand from /opt/strata/current/PROVENANCE (commit) and its release tag
+# (spec 2026-12-13-strata-engine-slot-design.md, section 7). Re-verify after
+# a Strata upgrade.
 
 engine = "strata"
 home = "main"
 
 [slots.main]
 config = "qwen3.8-flash-next-iq3_xxs.json"
+
+[slots.main.verified]
+date = "2026-12-13"
+strata_version = "v0.2.29"
+strata_commit = "3f72fa282604d2405e00a73c928c5076bc0c0df0"

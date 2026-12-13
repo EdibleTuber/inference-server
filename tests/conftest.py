@@ -44,6 +44,22 @@ def block_live_ports(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", guarded_connect_ex)
 
 
+@pytest.fixture(autouse=True)
+def unit_is_dead(monkeypatch):
+    """A refused probe asks systemd whether the backend is loading or dead
+    (manager/unit_state.py). Suite-wide, systemd says dead: every test
+    written before that change uses a refused connection to mean a dead
+    backend, and this keeps them meaning it -- and keeps the suite from
+    asking the host's real systemd. tests/test_unit_state.py scripts other
+    states per test."""
+    from manager import unit_state
+
+    async def dead(unit):
+        return unit_state.UnitState("inactive", "dead", 0)
+
+    monkeypatch.setattr(unit_state, "read_unit_state", dead)
+
+
 def wait_for_swap(server, slot: str, rid: str, timeout: float = 3.0) -> dict:
     """Block until the slot's consumer has finished the swap with this
     X-Request-Id (phase 5: a swap is a queue item, so it finishes on the

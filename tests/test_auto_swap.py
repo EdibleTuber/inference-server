@@ -564,6 +564,16 @@ async def test_t10_status_shows_the_planned_model(app, client, world):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
+async def test_status_reports_each_slots_auto_swap_setting(app, client):
+    """/status says which slots may auto-swap, so the setting can be checked
+    on a live manager without causing a swap (the env file is root-only and
+    the manager's environment belongs to its service user)."""
+    slots = (await client.get("/status")).json()["slots"]
+    assert slots["main"]["auto_swap"] is True
+    assert slots["egpu"]["auto_swap"] is False
+
+
+@pytest.mark.asyncio
 async def test_t11_an_unverified_home_section_is_not_auto_swapped(app, client, world):
     async with running(_server(app)):
         r = await asyncio.wait_for(chat(client, "u", "test-model-unverified"), 5)

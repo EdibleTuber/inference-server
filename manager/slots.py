@@ -550,6 +550,10 @@ class SlotState:
             # The model the slot is headed to (design D3/D8): its own loaded
             # model unless a swap is queued or running.
             "planned_model": self.planned_model,
+            # SLOT_<NAME>_AUTO_SWAP as the manager read it at startup (design
+            # D1): the only way to check the setting on a live manager without
+            # causing a swap.
+            "auto_swap": self.auto_swap,
             "healthy": self.healthy,
             "swapping": self.state == "swapping",
             "last_swap_utc": self.last_swap_utc,

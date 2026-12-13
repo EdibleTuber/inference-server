@@ -374,6 +374,23 @@ async def test_t8_a_swap_that_fails_outright_never_proxies_and_never_409s(app, c
     assert "backend:b:start" not in world.order
 
 
+@pytest.mark.asyncio
+async def test_t8_an_internal_error_in_the_swap_answers_its_request_with_swap_failed(app, client, world, monkeypatch):
+    """_run_swap_item's internal-exception tail must store the outcome on the
+    item too (D6), or the request behind it reads no outcome and gets a 409
+    telling it to swap. Found by the branch mutation run."""
+    async def raises(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_server(app), "_ensure_model_on_slot_locked", raises)
+    async with running(_server(app)):
+        r = await asyncio.wait_for(chat(client, "b", Q8), 5)
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["type"] == "swap_failed", r.text
+    assert "backend:b:start" not in world.order
+    assert _server(app).slots["main"].last_swap["outcome"] == "failed"
+
+
 # ---------------------------------------------------------------------------
 # T9: a swap nobody is waiting for is skipped (D7)
 # ---------------------------------------------------------------------------
@@ -429,6 +446,71 @@ async def test_t9_an_admin_swap_is_never_skipped(app, client, world, monkeypatch
         await asyncio.wait_for(a, 5)
         await until(lambda: _server(app).slots["main"].last_swap is not None, what="swap done")
     assert _swaps(world) == [Q8]
+
+
+@pytest.mark.asyncio
+async def test_t9_an_admin_swap_a_gone_request_joined_still_runs(app, client, world, monkeypatch):
+    """A request for the model an admin swap is headed to joins it as a
+    dependent; that client going away must not skip the admin swap (D7).
+    Found by the branch mutation run: test_t9_an_admin_swap_is_never_skipped
+    never attaches a dependent, so it cannot see the trigger gate."""
+    _gone_when_tagged(monkeypatch)
+    async with running(_server(app)):
+        a = await _hold_slot(client, world)
+        r = await asyncio.wait_for(swap(client, Q8, "admin-1"), 5)
+        assert r.status_code == 202
+        c = asyncio.create_task(chat(client, "gone-c", Q8))
+        await until(lambda: len(_queued(_server(app))) == 2, what="admin swap + c queued")
+        assert len(_queued(_server(app))[0].get("dependents") or []) == 1, \
+            "c should have joined the admin swap as its dependent"
+        world.backend_gate.set()
+        ra, rc = await asyncio.wait_for(asyncio.gather(a, c), 5)
+    assert ra.status_code == 200 and rc.status_code == 499, rc.text
+    assert _swaps(world) == [Q8]
+    assert _server(app).slots["main"].last_swap["trigger"] == "admin"
+
+
+@pytest.mark.asyncio
+async def test_t9_a_request_queued_alone_does_not_keep_a_swap_alive(app, client, world, monkeypatch):
+    """A request this slot may not swap for is queued alone and is no
+    dependent of the planned swap (D3, D7): when the swap's own client has
+    gone the swap is skipped, and the alone request is then served by the
+    model that is still loaded. Found by the branch mutation run."""
+    _gone_when_tagged(monkeypatch)
+    main = _server(app).slots["main"]
+    main.loaded_model, main.healthy = "test-model-unverified", True
+    world.backend_gate = asyncio.Event()
+    async with running(_server(app)):
+        a = asyncio.create_task(chat(client, "a", "test-model-unverified"))
+        await until(lambda: "backend:a:start" in world.order, what="a in flight")
+        b = asyncio.create_task(chat(client, "gone-b", Q8))
+        await until(lambda: len(_queued(_server(app))) == 2, what="swap + b queued")
+        c = asyncio.create_task(chat(client, "c", "test-model-unverified"))
+        await until(lambda: len(_queued(_server(app))) == 3, what="c queued alone")
+        world.backend_gate.set()
+        ra, rb, rc = await asyncio.wait_for(asyncio.gather(a, b, c), 5)
+    assert (ra.status_code, rb.status_code, rc.status_code) == (200, 499, 200), rc.text
+    assert _swaps(world) == []
+    assert main.last_swap["outcome"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_t9_a_request_that_queued_its_own_swap_does_not_keep_the_previous_one_alive(app, client, world, monkeypatch):
+    """A request that queues a swap of its own is a dependent of that swap
+    only, never of the swap planned before it (D7): the earlier swap, whose
+    client has gone, is skipped. Found by the branch mutation run."""
+    _gone_when_tagged(monkeypatch)
+    async with running(_server(app)):
+        a = await _hold_slot(client, world)
+        b = asyncio.create_task(chat(client, "gone-b", Q8))
+        await until(lambda: len(_queued(_server(app))) == 2, what="swap q8 + b queued")
+        c = asyncio.create_task(chat(client, "c", Q2))
+        await until(lambda: len(_queued(_server(app))) == 4, what="swap q2 + c queued")
+        world.backend_gate.set()
+        ra, rb, rc = await asyncio.wait_for(asyncio.gather(a, b, c), 5)
+    assert (ra.status_code, rb.status_code, rc.status_code) == (200, 499, 200), rc.text
+    assert _swaps(world) == [Q2]
+    assert _served_by(world)["c"] == Q2
 
 
 # ---------------------------------------------------------------------------

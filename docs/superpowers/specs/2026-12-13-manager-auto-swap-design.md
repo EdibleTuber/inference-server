@@ -58,8 +58,9 @@ The request waits through the swap. A client sees a slow response, not an error.
 ## Decisions
 
 **D1. Opt-in per slot, off by default.** A new per-slot setting
-(`SLOT_<NAME>_AUTO_SWAP=1`, next to the slot's other `SLOT_<NAME>_*` settings,
-`manager/config.py:152`). PAL/PARE and anything else that expects the 409 keep it on
+(`SLOT_<NAME>_AUTO_SWAP`, next to the slot's other `SLOT_<NAME>_*` settings,
+`manager/slot_config.py:99`): `1` on, `0` or unset off, anything else a configuration
+error, as a malformed port is. PAL/PARE and anything else that expects the 409 keep it on
 slots left off. Proposed: on for `main` only.
 
 **D2. Target is always the model's home slot.** Never "a slot that could take it", never
@@ -76,6 +77,20 @@ not to `loaded_model`:
 Without this, a request for the old model that arrives after a swap-away was queued is
 routed (its model is still loaded), sits behind the swap, and is refused at dequeue with
 409 (`app.py:833-838`). With it, that request queues its own swap back.
+
+The planned model counts the swap the consumer is **running**, too: once dequeued it is no
+longer in the queue and `loaded_model` still names the old model until it lands. So the
+slot keeps a reference to the swap it is running, and planning reads queue first, then
+that, then `loaded_model`.
+
+**D3a. A queued request whose model differs from the planned one skips the health
+check.** Routing refuses a request for the loaded model on an unhealthy slot
+(`app.py:1188-1225`), and a slot reads unhealthy while it swaps. Without the exemption, a
+request for the old model arriving during a swap away gets 503 instead of queueing its
+swap back (found by running the tests against a reference implementation). The exemption
+is for **queued** requests only: `count_tokens` goes through the same validator
+(`app.py:1838`) but calls the backend itself and never queues, so it keeps today's checks
+and never auto-swaps.
 
 **D4. Deciding and queueing are one step.** Nothing may run between reading the planned
 model and putting both items in the queue, or two requests for different models can each
@@ -98,11 +113,20 @@ to its known-good model as today (outcomes `fell_back` / `failed` from
 swap's message, not a 409 that would tell the caller to swap.
 
 **D7. An abandoned swap is skipped.** The swap item records the requests that depend on
-it: the one that queued it and any later ones routed to its model before the next swap.
+it: the one that queued it and any later ones routed to its model before the next swap
+(added only once their own enqueue has succeeded, so a request refused `queue_full` never
+keeps a swap alive).
 When the consumer reaches the swap and every one of those clients has gone (the existing
 `_client_is_gone` check, `app.py:729`), it does not swap; it finishes the item with outcome
 `skipped`. Otherwise a client that timed out costs a minute of load and, likely, a second
 swap back.
+
+**D6a. When a swap fails outright, the slot's queue is already answered.** The existing
+failure tail (`_fail_slot_queue`, `app.py:356-385`) answers every queued request with
+`slot_failed` and puts queued swaps back. Requests behind a failed auto-swap therefore get
+`slot_failed`, not `swap_failed`; both are 503 and neither is proxied. A put-back
+auto-swap still runs if a dependent's client is connected (D7), which reloads a model on
+the failed slot: the same recovery an admin swap gives.
 
 **D8. Visible.** `last_swap` and the swap log line gain `trigger: "request" | "admin"` and,
 for a request, the id of the request that queued it. `/status` shows the slot's planned

@@ -23,7 +23,8 @@ from manager.slots import SlotState
 REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 MSGS = [{"role": "user", "content": "hi"}]
-LAST_SWAP_KEYS = {"id", "model", "trial", "outcome", "message", "at_utc"}
+LAST_SWAP_KEYS = {"id", "model", "trial", "outcome", "message", "at_utc",
+                  "trigger", "request_id"}
 
 
 @pytest.fixture(autouse=True)

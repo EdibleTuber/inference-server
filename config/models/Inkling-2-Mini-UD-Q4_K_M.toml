@@ -23,12 +23,21 @@
 # inkling-2-mini-ud-q4_k_m, is this profile's name under case-insensitive
 # matching, as the manager requires.
 #
-# Not yet verified: the first swap needs {"trial": true}; the verified table
-# is then added by hand (spec 2026-12-13-strata-engine-slot-design.md,
-# section 7), as for Flash-Next.
+# Verified 2026-12-14 by a trial swap through the deployed manager (c2c96fa),
+# Strata install 3f72fa2-ff93ccbeceb2: POST /swap {"trial": true} landed "ok"
+# in 74 s; a chat then decoded 308 tokens in 4.8 s (~64 tok/s, drafting off),
+# with the unit at 21 GB of RAM and 19.9 GB of VRAM in use. The table at the
+# end is written by hand from /opt/strata/current/PROVENANCE and its release
+# tag (spec 2026-12-13-strata-engine-slot-design.md, section 7), as for
+# Flash-Next. Re-verify after a Strata upgrade.
 
 engine = "strata"
 home = "main"
 
 [slots.main]
 config = "inkling-2-mini-ud-q4_k_m.json"
+
+[slots.main.verified]
+date = "2026-12-14"
+strata_version = "v0.2.29"
+strata_commit = "3f72fa282604d2405e00a73c928c5076bc0c0df0"

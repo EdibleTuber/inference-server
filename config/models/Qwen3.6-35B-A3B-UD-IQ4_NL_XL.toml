@@ -1,6 +1,7 @@
 # config/models/Qwen3.6-35B-A3B-UD-IQ4_NL_XL.toml
-# Profile for Qwen3.6-35B-A3B (unsloth UD-IQ4_NL_XL, 18.16 GiB) -- the model
-# the `egpu` slot (Tesla P40 eGPU) boots with.
+# Profile for Qwen3.6-35B-A3B (unsloth UD-IQ4_NL_XL, 18.16 GiB), a model for
+# the `egpu` slot (Tesla P40 eGPU). Which model the slot boots with is not
+# set here: it is whichever was last swapped in (/var/lib/llama-manager/egpu.env).
 #
 # This file is the roster entry for the model. `manager/profiles.py`
 # validates it; on every swap the manager renders its [slots.egpu] section
@@ -18,8 +19,8 @@
 # Qwen3-Coder-30B-A3B and Devstral-Small-2 on this card: 10/10 on opencode
 # editor tasks, the fastest prefill and generation past 8k of context, and
 # the only candidate besides gemma to fit the full 131072 context on the
-# P40. Consumers request it by this profile's name (PARE's default model,
-# opencode's editor agent).
+# P40. Consumers request it by this profile's name;
+# each consumer's own config says which model it uses.
 #
 # The [slots.egpu.verified] table at the end is written by
 # scripts/onboard.py after a successful trial load. Without it /swap

@@ -1,0 +1,101 @@
+# config/models/nvidia_Nemotron-Cascade-2-30B-A3B-IQ4_XS.toml
+# Profile for NVIDIA Nemotron Cascade 2 30B-A3B (bartowski IQ4_XS, 16.91 GiB),
+# an agent model for the `egpu` slot (Tesla P40), alongside
+# gemma-4-26b-a4b-it-q4_k_m. Consumers request it by this profile's name
+# (PAL / PARE agent work). It is not the slot's coding model: see the opencode
+# note under the sampling table.
+#
+# Chosen by a P40 benchmark on 2026-12-20/21 (llama.cpp b13151, commit
+# f7c9e791e) over Qwen3.6-35B-A3B, Qwen4-35B-A3B, Flint v1.1 Q3, Gemma 4
+# 26B-A4B, GLM-4.7-Flash and North-Mini-Code-1.0. Harness and raw logs:
+# /mnt/secondary/cachebench/p40-inkling/ (p40-moe-bench.sh; runs/moe-*).
+# With this profile's settings and the unit's own ExecStart flags
+# (runs/moe-nemotron-prod-f16):
+#
+#   8-agent replay       375 s   (Qwen3.6 on the same card: 512 s)
+#   recall, 1K/32K/128K  5/5, 5/5, 5/5
+#   prefill / decode     1166 / 70.9 t/s at 1K, 513 / 51.4 t/s at 128K
+#   VRAM                 18657 of 22905 MiB; 0 Xid; peak 70 C
+#
+# The GGUF is the upstream filename (bartowski/nvidia_Nemotron-Cascade-2-
+# 30B-A3B-GGUF), hard-linked into /opt/llama/models/. License: NVIDIA Open
+# Model License (general.license.name in the GGUF header).
+
+home = "egpu"
+
+[slots.egpu]
+# Context window size in tokens.
+#
+# Nemotron-H is a hybrid: of its 52 blocks only 6 are attention layers with a
+# KV cache (attention.head_count_kv is 2 at blocks 5, 12, 19, 26, 33, 42 and
+# 0 elsewhere), each 2 KV heads x 128 dims (key_length / value_length).
+# That is 6 x 2 x 128 x 2 (K and V) x 2 bytes = 6 KiB/token at f16, so
+# 139264 tokens cost ~816 MiB. All four numbers are from this GGUF's header.
+#
+# MEASURED, not derived: the slot's flags plus -ub 1024 and f16 K/V loaded at
+# 18657 MiB on the P40 (nvidia-smi), with recall 5/5 at a 130802-token
+# prompt. The q8_0 K/V variant loaded at 18425 MiB -- only 232 MiB less --
+# and decoded at 31.1 t/s at 128K against f16's 51.4, so K/V stays f16 (no
+# --cache-type-k/-v flag). Pascal also takes a slower prefill kernel for a
+# quantized cache; see the Qwen3.6 profile's ctx_size comment.
+#
+# 139264 = 128K plus headroom, the size the benchmark ran at. The user set
+# 128K as enough for this card (2026-12-20); the GGUF's context_length is
+# 1048576, so a larger value is a memory question, not a model limit.
+ctx_size = 139264
+
+# Number of model layers to offload to GPU. -1 = all.
+# After any start, `nvidia-smi` should show ~18.6 GiB on the P40; far less
+# means llama.cpp's fit moved expert tensors to host RAM (see the Qwen3.6
+# profile's n_gpu_layers comment for the precedent).
+n_gpu_layers = -1
+
+# Extra llama-server flags, one token per list item, in order.
+#
+# --jinja: the GGUF's own chat template; required for tool calling. It
+#   honours the enable_thinking template kwarg (thinking is on by default).
+# --ctx-checkpoints 4: as on the other egpu profiles -- caps checkpoint
+#   growth (ggml-org/llama.cpp#23181); a hybrid model's recurrent state is
+#   restored from these checkpoints.
+# --n-predict 32768: cap on generated tokens, same as the other egpu profiles.
+# -ub 1024: physical micro-batch; the size every number above was measured
+#   at.
+# -fa on: flash attention, as measured. b13151's default is auto, which picks
+#   the same on this card; stating it keeps the measured configuration
+#   independent of that default.
+flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
+         "-ub", "1024", "-fa", "on"]
+
+# Sampling: every sampler llama.cpp applies, all keys required.
+#
+# temp and top_p are the model card's single recommendation for every mode
+# (nvidia/Nemotron-Cascade-2-30B-A3B: "temperature = 1.0 and top_p = 0.95").
+# The card names no top_k, min_p or penalties; those are llama.cpp b13151's
+# own defaults (top_k 40, min_p 0.05: common/common.h:242-244), as the other
+# egpu profiles keep min_p. The GGUF carries no general.sampling.* keys.
+#
+# opencode (the cachebench agent-eval task, hidden tests): 21 of 38 runs
+# passed across every configuration tried on 2026-12-21 -- 1 or 4 slots,
+# unified or split KV, the RAM prompt cache on or off, temp 0.8 or 1.0. No
+# setting separated from the rest once repeated: an 8/8 streak on llama.cpp
+# defaults fell to 2/5 on the same flags. The failures are tool misuse (a
+# tool call written as text, calls with invalid arguments, stopping after one
+# file search), and the model card says OpenCode is not supported. So this
+# profile is for PAL / PARE agent work, which wraps the model in its own
+# guards; coding stays on the `main` slot.
+#
+# Thinking: the chat template turns it on unless the request sends
+# chat_template_kwargs.enable_thinking = false. agent_core's reasoning.py
+# sends that kwarg only for gemma-3 / gemma-4 names, so through PAL / PARE
+# this model always thinks, inside their 4096 max_tokens per round.
+[slots.egpu.sampling]
+temp = 1.0
+top_k = 40
+top_p = 0.95
+min_p = 0.05
+presence_penalty = 0.0
+frequency_penalty = 0.0
+repeat_penalty = 1.0
+
+# [slots.egpu.verified] deliberately absent: scripts/onboard.py writes it
+# after a successful trial load on the slot -- do not add one by hand.

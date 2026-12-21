@@ -79,6 +79,14 @@ EXPECTED = {
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
         "flags": COMMON,
     },
+    "nvidia_Nemotron-Cascade-2-30B-A3B-IQ4_XS": {
+        "home": "egpu",
+        "ctx": 139264,
+        # temp / top_p from the model card; top_k and min_p are b13151's defaults.
+        "sampling": "--temp 1.0 --top-k 40 --top-p 0.95 --min-p 0.05 "
+                    "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
+        "flags": COMMON + " -ub 1024 -fa on",
+    },
 }
 
 
@@ -156,6 +164,16 @@ def test_the_qwen36_profile_explains_min_p_and_the_auto_fit_warning():
     assert "min_p" in comments
     assert "common_params_fit_impl" in comments
     assert "nvidia-smi" in comments
+
+
+def test_the_nemotron_profile_explains_its_kv_choice_and_its_role():
+    """The two facts a later edit must re-measure rather than assume: why the
+    K/V cache is f16 on a card this small, and why this is not a coding model."""
+    comments = _comments("nvidia_Nemotron-Cascade-2-30B-A3B-IQ4_XS")
+    assert "head_count_kv" in comments  # only 6 of 52 blocks hold K/V
+    assert "q8_0" in comments           # the measured alternative it rejects
+    assert "OpenCode" in comments       # the card's own support statement
+    assert "enable_thinking" in comments  # agent_core cannot turn thinking off
 
 
 def test_the_gemma_profile_names_where_its_sampling_comes_from():

@@ -162,7 +162,10 @@ presence_penalty = 0.0
 frequency_penalty = 0.0
 repeat_penalty = 1.0
 
-# [slots.egpu.verified] deliberately absent: ctx_size and -ub changed on
-# 2026-12-12, so the 2026-12-02 pass no longer describes this configuration
-# and /swap must refuse it unless "trial" is true. scripts/onboard.py writes
-# the new block after a successful trial -- do not add one by hand.
+# Re-verified after ctx_size and -ub changed on 2026-12-12. scripts/onboard.py
+# writes this block after a successful trial -- do not edit it by hand.
+
+[slots.egpu.verified]
+date = "2026-12-24"
+llama_cpp_build = 11136
+llama_cpp_commit = "057494f93"

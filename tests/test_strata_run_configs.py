@@ -28,6 +28,10 @@ WRITE_FLAGS = ("--conversation-spill-dir", "--expert-profile-save", "--conversat
 #: directory, so a config must set its engine's flag explicitly.
 DISK_CACHE_FLAGS = ("--conversation-spill-dir", "--conversation-cache-dir")
 
+#: Families whose engine has no disk conversation cache: engine/src/qwen35
+#: parses neither flag.
+NO_DISK_CACHE_ARCHS = ("qwen35moe",)
+
 
 def flag_value(args: list[str], flag: str) -> str | None:
     return args[args.index(flag) + 1] if flag in args else None
@@ -44,8 +48,11 @@ def test_every_write_lands_in_the_state_directory(path):
     for flag in WRITE_FLAGS:
         if (v := flag_value(cfg["args"], flag)) is not None:
             writes[flag] = v
-    assert any(f in writes for f in DISK_CACHE_FLAGS), (
-        "without its disk-cache flag the engine writes conversations outside the state directory")
+    if cfg.get("arch") in NO_DISK_CACHE_ARCHS:
+        assert not any(f in writes for f in DISK_CACHE_FLAGS)
+    else:
+        assert any(f in writes for f in DISK_CACHE_FLAGS), (
+            "without its disk-cache flag the engine writes conversations outside the state directory")
     for what, p in writes.items():
         assert p == STATE or p.startswith(STATE + "/"), (what, p)
 
@@ -99,3 +106,15 @@ def test_a_vision_config_is_the_trialled_shape(path):
     assert vision["max_tokens"] == 1024
     assert vision["model"] == flag_value(json.loads(path.read_text())["args"], "--native")
     assert "--vision" not in json.loads(path.read_text())["args"]
+
+
+@pytest.mark.parametrize("path", CONFIGS, ids=lambda p: p.name)
+def test_a_qwen36_config_sets_its_own_sampling(path):
+    """Without a sampling block Strata runs this family greedy when MTP is on,
+    and with a 1.5 presence penalty when it is off (serve/server_parts/
+    http_api.py: mtp_greedy_default, MODEL_CARD_SAMPLING)."""
+    cfg = json.loads(path.read_text())
+    if cfg.get("arch") != "qwen35moe":
+        pytest.skip("not a qwen35moe config")
+    assert cfg["sampling"]["temperature"] > 0
+    assert cfg["sampling"]["presence_penalty"] == 0.0

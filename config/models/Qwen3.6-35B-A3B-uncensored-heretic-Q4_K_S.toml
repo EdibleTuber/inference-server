@@ -1,0 +1,69 @@
+# config/models/Qwen3.6-35B-A3B-uncensored-heretic-Q4_K_S.toml
+# Profile for Qwen3.6-35B-A3B-uncensored-heretic (llmfan46, Q4_K_S,
+# 18.59 GiB), an agent model for the `egpu` slot (Tesla P40), for PAL / PARE
+# security work where the stock model refuses. Consumers request it by this
+# profile's name.
+#
+# From llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-GGUF at revision 9d913f7d,
+# 19956754240 bytes, sha256 ab8d0031...3970. The model page reports 10/100
+# refusals against 83/100 for the original, and MMLU 0.8330 against 0.8372.
+# Those are the uploader's figures, not measured here.
+#
+# Same architecture (qwen35moe) and settings as
+# Qwen3.6-35B-A3B-UD-IQ4_NL_XL.toml, which has the reasons and measurements
+# behind each one. Only ctx_size differs.
+#
+# The [slots.egpu.verified] table is written by scripts/onboard.py after a
+# successful trial load. Without it /swap refuses the model unless "trial"
+# is true; do not add one by hand.
+
+home = "egpu"
+
+[slots.egpu]
+# Context window size in tokens.
+#
+# Chosen with llama-fit-params (b11136, -ub 1024, f16 KV) on 2026-12-24,
+# without loading the model. Columns: model / KV+recurrent / compute / total.
+# "free" is the total set against the IQ4_NL_XL profile, whose real load at
+# 155648 left 1061 MiB. llama.cpp keeps a 1024 MiB margin.
+#
+#   IQ4_NL_XL 155648   18071   3102   986   22159   1061 (measured)
+#   this file 131072   18748   2622   986   22356    864
+#   this file 122880   18748   2462   986   22196   1024
+#   this file 114688   18748   2302   986   22036   1184
+#
+# 118784 leaves about 1104 MiB. Under the margin the fit moves expert tensors
+# to system RAM without an error, so check the `common_params_fit_impl` lines
+# (needs "-lv", "4") and nvidia-smi on the trial load.
+ctx_size = 118784
+
+# All layers on the GPU.
+n_gpu_layers = -1
+
+# --jinja: chat templates; required for tool calling.
+# --ctx-checkpoints 4: the default of 32 grows unbounded
+#   (ggml-org/llama.cpp#23181).
+# --n-predict 32768: cap on generated tokens.
+# -ub 1024: faster prefill than the default 512, for a larger compute buffer.
+flags = ["--jinja", "--ctx-checkpoints", "4", "--n-predict", "32768",
+         "-ub", "1024"]
+
+# As in the IQ4_NL_XL profile: the model card's precise-coding set, with
+# llama.cpp's default min_p.
+[slots.egpu.sampling]
+temp = 0.6
+top_k = 20
+top_p = 0.95
+min_p = 0.05
+presence_penalty = 0.0
+frequency_penalty = 0.0
+repeat_penalty = 1.0
+
+# scripts/onboard.py wrote the table below on 2026-12-24. Its build and commit
+# were corrected by hand: it reads /opt/llama/bin/llama-server (b11136), but
+# the egpu unit runs /opt/llama/llamacpp-b13151.
+
+[slots.egpu.verified]
+date = "2026-12-24"
+llama_cpp_build = 13151
+llama_cpp_commit = "f7c9e791e"

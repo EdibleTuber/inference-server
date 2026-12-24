@@ -70,6 +70,13 @@ EXPECTED = {
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
         "flags": COMMON + " -ub 1024",
     },
+    "Qwen3.6-35B-A3B-uncensored-heretic-Q4_K_S": {
+        "home": "egpu",
+        "ctx": 118784,
+        "sampling": "--temp 0.6 --top-k 20 --top-p 0.95 --min-p 0.05 "
+                    "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
+        "flags": COMMON + " -ub 1024",
+    },
     "gemma-4-26b-a4b-it-q4_k_m": {
         "home": "egpu",
         "ctx": 131072,
@@ -187,6 +194,7 @@ def test_the_gemma_profile_names_where_its_sampling_comes_from():
 STRATA_EXPECTED = {
     "Qwen3.8-Flash-Next-IQ3_XXS": {"home": "main", "config": "qwen3.8-flash-next-iq3_xxs.json"},
     "Inkling-2-Mini-UD-Q4_K_M": {"home": "main", "config": "inkling-2-mini-ud-q4_k_m.json"},
+    "Qwen3.6-35B-A3B-UD-Q4_K_XL": {"home": "main", "config": "qwen3.6-35b-a3b-ud-q4_k_xl.json"},
 }
 
 

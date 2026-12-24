@@ -43,6 +43,11 @@ def checkout(tmp_path):
     (ink_dir / "strata-inkling").write_bytes(b"\x7fELF inkling")
     (ink_dir / "strata-inkling").chmod(0o755)
     (ink_dir / "BUILD.json").write_text('{"shape": "inkling2"}\n')
+    q4_dir = term / "engine-q4-lite"              # the engine for the Qwen4 shape
+    q4_dir.mkdir()
+    (q4_dir / "strata").write_bytes(b"\x7fELF qwen4")
+    (q4_dir / "strata").chmod(0o755)
+    (q4_dir / "BUILD.json").write_text('{"shape": "q4_lite"}\n')
     reader = tmp_path / "strata-vision"
     reader.write_bytes(b"\x7fELF reader")
     reader.chmod(0o755)
@@ -86,12 +91,17 @@ def test_installs_the_commit_and_points_current_at_it(tmp_path, checkout):
     assert (home / "engine-inkling2" / "strata-inkling").read_bytes() == (ink / "strata-inkling").read_bytes()
     assert os.access(home / "engine-inkling2" / "strata-inkling", os.X_OK)
     assert (home / "engine-inkling2" / "BUILD.json").read_bytes() == (ink / "BUILD.json").read_bytes()
+    q4 = src / "terminal" / "engine-q4-lite"
+    assert (home / "engine-q4-lite" / "strata").read_bytes() == (q4 / "strata").read_bytes()
+    assert os.access(home / "engine-q4-lite" / "strata", os.X_OK)
+    assert (home / "engine-q4-lite" / "BUILD.json").read_bytes() == (q4 / "BUILD.json").read_bytes()
     assert (home / ".venv" / "bin" / "python").exists()
     prov = (home / "PROVENANCE").read_text()
     assert f"commit {commit}" in prov
     assert f"build {build_id}" in prov
     for name, path in [("strata", src / "terminal/engine-cuda12/strata"), ("strata-vision", reader),
-                       ("strata-inkling", ink / "strata-inkling")]:
+                       ("strata-inkling", ink / "strata-inkling"),
+                       ("engine-q4-lite/strata", q4 / "strata")]:
         assert f"{_sha(path)}  {name}" in prov
 
 
@@ -138,7 +148,8 @@ def test_the_same_build_from_another_path_is_still_the_same_install(tmp_path, ch
     assert len(_installs(tmp_path / "opt-strata", _git(src, "rev-parse", "HEAD"))) == 1
 
 
-@pytest.mark.parametrize("which", ["engine", "build.json", "reader", "inkling", "inkling-build.json"])
+@pytest.mark.parametrize("which", ["engine", "build.json", "reader", "inkling", "inkling-build.json",
+                                   "qwen4", "qwen4-build.json"])
 def test_a_rebuild_of_the_same_commit_installs_beside_the_old_tree(tmp_path, checkout, which):
     """An install is never changed in place: a new build of the same commit
     (here: one of its outputs changed) gets a tree of its own, `current`
@@ -166,10 +177,13 @@ def _build_output(src, reader, which):
             "build.json": src / "terminal" / "engine-cuda12" / "BUILD.json",
             "reader": reader,
             "inkling": src / "terminal" / "engine-inkling2" / "strata-inkling",
-            "inkling-build.json": src / "terminal" / "engine-inkling2" / "BUILD.json"}[which]
+            "inkling-build.json": src / "terminal" / "engine-inkling2" / "BUILD.json",
+            "qwen4": src / "terminal" / "engine-q4-lite" / "strata",
+            "qwen4-build.json": src / "terminal" / "engine-q4-lite" / "BUILD.json"}[which]
 
 
-@pytest.mark.parametrize("which", ["engine", "build.json", "reader", "inkling", "inkling-build.json"])
+@pytest.mark.parametrize("which", ["engine", "build.json", "reader", "inkling", "inkling-build.json",
+                                   "qwen4", "qwen4-build.json"])
 def test_missing_build_output_installs_nothing(tmp_path, checkout, which):
     src, reader = checkout
     _build_output(src, reader, which).unlink()
@@ -180,7 +194,7 @@ def test_missing_build_output_installs_nothing(tmp_path, checkout, which):
     assert not (root / "current").exists()
 
 
-@pytest.mark.parametrize("which", ["engine", "reader", "inkling"])
+@pytest.mark.parametrize("which", ["engine", "reader", "inkling", "qwen4"])
 def test_a_build_output_that_is_not_executable_installs_nothing(tmp_path, checkout, which):
     src, reader = checkout
     _build_output(src, reader, which).chmod(0o644)

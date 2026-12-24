@@ -1,0 +1,34 @@
+# Dark-Frost-35B, Blackfrost AI UD-IQ4_XS, on Strata.
+#
+# A tuned Qwen4-35B-A3B that refuses less, for PARE security work on main. It
+# shares the V100 with the other main models by auto-swap.
+#
+# From Blackfrost-AI/Dark-Frost-35B-GGUF at revision 0064976a, both shards
+# checked against their published sha256 (fca4bdf9...6c34, d9ec6054...106f).
+# The model page calls it experimental and has no scores for this GGUF.
+#
+# NOT RUN YET on this card. The engine is Strata's qwen4exp program compiled
+# for the q4_lite shape (-DSTRATA_GEOMETRY=q4_lite); the engine for Flash-Next
+# refuses this file. scripts/install-strata.sh installs it as engine-q4-lite/.
+#
+# Strata cannot read the published GGUF as it is. Made with its own tools into
+# /mnt/secondary/strata-data/packs/dark-frost-ud-iq4_xs (prepare.sh there):
+#   trunk40.gguf   tools/qwen4_split_gguf.py, the 40 layers without the MTP block
+#   pack/          tools/iq_pack.py --compat-bf16, dense tensors and tokenizer
+#   mtp-rt-blk40/  tools/qwen4_mtp_rt.py --experts native, the draft layer
+#
+# The run config named below (config/strata/) has the arguments Strata's setup
+# generates for a GGUF build of this family (strata_control/qwen4_family.py,
+# gguf_engine_args: 32 GB card, 123 GB RAM, 131072 context), with the bundled
+# expert ranking in place of a generated uniform one. Sampling is the model
+# card set; the 2026-12-10 Qwen4 runs on the P40 also needed temp 1.0.
+#
+# No verified table: /swap refuses the model unless "trial" is true.
+# onboard.py verifies llama profiles only, so after a trial swap and a chat the
+# table is written by hand, as for the other Strata profiles.
+
+engine = "strata"
+home = "main"
+
+[slots.main]
+config = "dark-frost-35b-ud-iq4_xs.json"

@@ -1,0 +1,45 @@
+{
+ "exe": "/opt/strata/current/engine-cuda12/strata",
+ "args": [
+  "--native",
+  "/opt/llama/models/Qwen3.6-35B-A3B-MTP/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+  "--max-context",
+  "98304",
+  "--prefill",
+  "auto",
+  "--mtp",
+  "0"
+ ],
+ "cwd": "/var/lib/llama-main",
+ "tokenizer": "/mnt/secondary/strata-data/packs/qwen36-ud-q4_k_xl/tokenizer",
+ "model_name": "qwen3.6-35b-a3b-ud-q4_k_xl",
+ "arch": "qwen35moe",
+ "log": "/var/lib/llama-main/strata-qwen36.log",
+ "lib_dirs": [
+  "/usr/bin",
+  "/usr/lib64"
+ ],
+ "port": 18097,
+ "cuda": 12,
+ "gpu": 0,
+ "gpus_asked": true,
+ "parallel": 1,
+ "open_browser": false,
+ "sampling": {
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0.05,
+  "presence_penalty": 0.0
+ },
+ "args_written": [
+  "--native",
+  "/opt/llama/models/Qwen3.6-35B-A3B-MTP/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+  "--max-context",
+  "98304",
+  "--prefill",
+  "auto",
+  "--mtp",
+  "0"
+ ]
+}

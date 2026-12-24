@@ -1,0 +1,36 @@
+# Qwen3.6-35B-A3B, Unsloth UD-Q4_K_XL with the MTP block, on Strata.
+#
+# opencode editor model on main. It shares the V100 with Flash-Next by
+# auto-swap (SLOT_MAIN_AUTO_SWAP=1), so the P40 is free for the PAL / PARE
+# agent model. Strata over llama.cpp was the operator decision for MoE models
+# on this card (2026-12-23).
+#
+# A separate file from the egpu profile (Qwen3.6-35B-A3B-UD-IQ4_NL_XL): that
+# GGUF has no MTP block, and Strata refuses it (tools/qwen4_intake.py, commit
+# 3f72fa2: "missing qwen35moe.nextn_predict_layers"). This one is from
+# unsloth/Qwen3.6-35B-A3B-MTP-GGUF, 22853663008 bytes, sha256
+# 55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1, the pin
+# in the setup.py of that Strata commit.
+#
+# The engine (src/qwen35) reads the GGUF directly: no pack, only a tokenizer
+# folder made by tools/strata_tokenizer.py.
+#
+# The run config named below (config/strata/) sets:
+#   --max-context 98304: at 100K with every expert in VRAM the prompt chunk is
+#     2048, at 131K it is 512 (Strata docs/QWEN36.md, 32 GB card). KV is fp32,
+#     47104 bytes per token (strata_control/own_path_fit.py), ~4.3 GiB here.
+#   sampling: the model card precise-coding set, as on the egpu profile.
+#     Strata otherwise applies the general set (temp 1.0, presence penalty
+#     1.5), or greedy when MTP is on.
+#   --mtp 0: this engine drafts only for greedy requests.
+# This engine has no disk conversation cache, so a swap drops its context.
+#
+# [slots.main.verified] is deliberately absent until a trial swap passes.
+# Without it auto-swap ignores this model. onboard.py verifies llama profiles
+# only, so the table is written by hand, as for Flash-Next.
+
+engine = "strata"
+home = "main"
+
+[slots.main]
+config = "qwen3.6-35b-a3b-ud-q4_k_xl.json"

@@ -187,6 +187,7 @@ def test_the_gemma_profile_names_where_its_sampling_comes_from():
 STRATA_EXPECTED = {
     "Qwen3.8-Flash-Next-IQ3_XXS": {"home": "main", "config": "qwen3.8-flash-next-iq3_xxs.json"},
     "Inkling-2-Mini-UD-Q4_K_M": {"home": "main", "config": "inkling-2-mini-ud-q4_k_m.json"},
+    "Qwen3.6-35B-A3B-UD-Q4_K_XL": {"home": "main", "config": "qwen3.6-35b-a3b-ud-q4_k_xl.json"},
 }
 
 

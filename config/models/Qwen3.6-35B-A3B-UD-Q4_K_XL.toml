@@ -25,12 +25,22 @@
 #   --mtp 0: this engine drafts only for greedy requests.
 # This engine has no disk conversation cache, so a swap drops its context.
 #
-# [slots.main.verified] is deliberately absent until a trial swap passes.
-# Without it auto-swap ignores this model. onboard.py verifies llama profiles
-# only, so the table is written by hand, as for Flash-Next.
+# Verified 2026-12-24 (UTC) by a trial swap through the deployed manager
+# (534aecf), Strata install 3f72fa2-ff93ccbeceb2: POST /swap {"trial": true}
+# landed "ok" in 21 s from Inkling; a chat then generated 900 tokens in 9.5 s
+# (~94 tok/s), with 30976 of 32768 MiB of VRAM in use. Two opencode editor
+# briefs that Inkling had looped on both completed with every edit correct
+# (31 s and 220 s, no repeated call). The table at the end is written by hand
+# from /opt/strata/current/PROVENANCE and its release tag, as for Flash-Next.
+# Re-verify after a Strata upgrade.
 
 engine = "strata"
 home = "main"
 
 [slots.main]
 config = "qwen3.6-35b-a3b-ud-q4_k_xl.json"
+
+[slots.main.verified]
+date = "2026-12-24"
+strata_version = "v0.2.29"
+strata_commit = "3f72fa282604d2405e00a73c928c5076bc0c0df0"

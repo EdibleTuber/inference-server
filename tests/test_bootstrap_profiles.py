@@ -70,6 +70,13 @@ EXPECTED = {
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
         "flags": COMMON + " -ub 1024",
     },
+    "Qwen3.6-35B-A3B-uncensored-heretic-Q4_K_S": {
+        "home": "egpu",
+        "ctx": 118784,
+        "sampling": "--temp 0.6 --top-k 20 --top-p 0.95 --min-p 0.05 "
+                    "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
+        "flags": COMMON + " -ub 1024",
+    },
     "gemma-4-26b-a4b-it-q4_k_m": {
         "home": "egpu",
         "ctx": 131072,

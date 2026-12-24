@@ -165,7 +165,11 @@ repeat_penalty = 1.0
 # Re-verified after ctx_size and -ub changed on 2026-12-12. scripts/onboard.py
 # writes this block after a successful trial -- do not edit it by hand.
 
+# scripts/onboard.py wrote the table below on 2026-12-24. Its build and commit
+# were corrected by hand: it reads /opt/llama/bin/llama-server (b11136), but
+# the egpu unit runs /opt/llama/llamacpp-b13151.
+
 [slots.egpu.verified]
 date = "2026-12-24"
-llama_cpp_build = 11136
-llama_cpp_commit = "057494f93"
+llama_cpp_build = 13151
+llama_cpp_commit = "f7c9e791e"

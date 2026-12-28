@@ -57,8 +57,14 @@ Group=_llama
 # binaries and configs it may run. A profile cannot set them (RESERVED_ENV in
 # manager/profiles.py). HOME points Strata's per-user state (it writes under
 # ~/.local/state/strata) at this unit's own writable StateDirectory.
+#
+# LLAMA_SERVER pins this slot's own build, as the egpu unit does, rather than
+# /opt/llama/bin (which the embeddings unit also runs): Muse Glimmer 1.5
+# does not load on b11136. It applies to every llama.cpp model on this slot,
+# Qwen3.8-27B included, whose prefill halved on b13151 and has not been
+# measured on b13735.
 Environment=DEVICE=CUDA0
-Environment=LLAMA_SERVER=/opt/llama/bin/llama-server
+Environment=LLAMA_SERVER=/opt/llama/llamacpp-b13735/bin/llama-server
 Environment=STRATA_HOME=/opt/strata/current
 Environment=STRATA_CONFIG_DIR=/etc/llama/strata
 Environment=HOME=/var/lib/llama-main

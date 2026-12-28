@@ -65,3 +65,8 @@ min_p = 0.05
 presence_penalty = 0.0
 frequency_penalty = 0.0
 repeat_penalty = 1.0
+
+[slots.main.verified]
+date = "2026-12-28"
+llama_cpp_build = 13735
+llama_cpp_commit = "fd36a77"

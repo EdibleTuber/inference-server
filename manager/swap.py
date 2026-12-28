@@ -103,7 +103,11 @@ class ModelSwapper:
                         elapsed = int(time.monotonic() - start)
                         logger.info("slot=%s healthy after %ds", self._slot.name, elapsed)
                         return True
-                except (httpx.ConnectError, httpx.TimeoutException, ConnectionError):
+                except (httpx.TransportError, ConnectionError):
+                    # Every transport failure, not only refused and timed
+                    # out: a server that is stopping or starting can accept
+                    # the connection and then drop it (ReadError,
+                    # RemoteProtocolError). Keep polling until the deadline.
                     pass
 
                 await asyncio.sleep(poll_interval)

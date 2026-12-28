@@ -6,6 +6,7 @@ we can't run a real llama-server in the test environment.
 """
 import asyncio
 import subprocess
+import httpx
 import pytest
 from pathlib import Path
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -115,6 +116,23 @@ async def test_wait_for_health_succeeds(swapper):
         result = await swapper.wait_for_health()
 
     assert result is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc", [httpx.ReadError("reset"),
+                                 httpx.RemoteProtocolError("closed without a response")])
+async def test_wait_for_health_keeps_polling_after_a_dropped_connection(swapper, exc):
+    """A restarting server can accept a connection and drop it: that is one
+    failed poll, not a failed swap."""
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=[exc, MagicMock(status_code=200)])
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("httpx.AsyncClient", return_value=mock_client), \
+         patch("manager.swap.asyncio.sleep", AsyncMock()):
+        assert await swapper.wait_for_health() is True
+    assert mock_client.get.await_count == 2
 
 
 @pytest.mark.asyncio

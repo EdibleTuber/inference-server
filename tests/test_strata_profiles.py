@@ -316,7 +316,7 @@ def test_onboard_refuses_a_strata_profile_before_any_swap(tmp_path, monkeypatch,
     client = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://manager")
     rc = onboard_mod.onboard(NAME, "main", client=client, repo_profiles=str(repo),
                              deployed_profiles=str(deployed), models_dir=str(models),
-                             llama_version=lambda: (1, "x"), today=lambda: "2026-12-13",
+                             llama_version=lambda slot: (1, "x"), today=lambda: "2026-12-13",
                              timeout=1.0, poll=0)
     assert rc == 2
     out = capsys.readouterr().out

@@ -517,7 +517,7 @@ The manager answers on every address in `LISTEN_HOSTS` (or `HOST`), port `PORT` 
 | `GET` | `/status` | Per-slot state, health, in-flight, queue-wait and last-probe ages (`last_probe_age_seconds`: how long ago the slot's last probe's backend call returned or failed; `null` before the first probe), last fault, loaded model and the model it is headed to (`planned_model`), whether it may auto-swap (`auto_swap`), supervisor state (`restart_enabled`, `restarts`, `restarts_suppressed`, `consecutive_failures`), home-model list and queue depth; top-level `profile_errors`; GPU VRAM usage; uptime. Read-only: it asks for no probe and reports what each slot already holds, so a slot that came back up since its last probe still shows down until the supervisor's next ticker probe. |
 | `GET` | `/health` | Returns `{"status": "ok"}` with HTTP 200. Use for uptime monitors. |
 | `GET` | `/collections` | Lists registered document collections with document counts. |
-| `POST` | `/collections/{id}/search` | Semantic search within a collection. Returns ranked summaries. |
+| `POST` | `/collections/{id}/search` | Search a collection. Returns the best passages, each with its document `id`, `heading` and `lines`. |
 | `GET` | `/collections/{id}/docs/{doc_id}` | Full document content by ID. |
 | `POST` | `/collections/{id}/reindex` | Trigger an incremental reindex. Optional body `{"paths": [...]}` limits scope to specific files; omitted or `null` runs a full scan with stale-deletion. Returns 202 with a job id. |
 | `GET` | `/collections/{id}/reindex/status` | Current or most recent reindex job for a collection. 404 if none has run. |
@@ -571,9 +571,15 @@ sudo systemctl enable --now llama-embeddings
 ```json
 [
   { "id": "skills", "source_dir": "/home/edible/.pi/skills", "doc_type": "skill" },
-  { "id": "notes", "source_dir": "/home/edible/vault", "doc_type": "markdown" }
+  { "id": "notes", "source_dir": "/home/edible/vault", "doc_type": "markdown",
+    "include": ["articles", "sources"] }
 ]
 ```
+
+`include` is optional: it limits the collection to those directories under
+`source_dir`. A `skill` collection is searched by each file's description. Any
+other type is split into passages and searched over its whole text, by meaning
+and by exact words.
 
 4. **Add env vars** to `/etc/llama/manager.env`:
 
@@ -621,7 +627,7 @@ curl -s http://127.0.0.1:11434/collections/vault/reindex/status | jq
 curl -s http://127.0.0.1:11434/collections/vault/reindex/<job_id> | jq
 ```
 
-Concurrent POSTs to the same collection return the in-flight `job_id` rather than stacking duplicate scans. Jobs are in-memory only and wiped on server restart (which already triggers a full reindex).
+A POST made while a job is running for that collection is queued as one follow-up job, and later POSTs join it. Jobs are in-memory only and wiped on server restart (which already triggers a full reindex).
 
 ### Architecture
 

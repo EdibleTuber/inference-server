@@ -1,5 +1,5 @@
-"""Q23: an existing (v0) skills.db is migrated once to schema v1, after a
-backup, in one transaction.
+"""Q23: an existing (v0) skills.db is migrated once to the current schema, after
+a backup, one transaction per step.
 
 LEGACY_DDL is a frozen copy of vectordb.py's v0 init_schema (as of 039b3e6):
 it is history, not something to keep in sync.
@@ -12,7 +12,7 @@ import pytest
 import sqlite_vec
 from fastapi.testclient import TestClient
 
-from manager.vectordb import VectorDB, _serialize_vec
+from manager.vectordb import SCHEMA_VERSION, VectorDB, _serialize_vec
 
 DIM = 768
 
@@ -122,13 +122,13 @@ def test_legacy_database_migrates_every_document_and_vector(legacy):
     try:
         for d in DOCS:
             assert db.get_document(d["collection"], d["id"])["content"] == d["content"]
-            assert db.get_hash(d["collection"], d["file_path"]) == d["file_hash"]
+            assert db.get_hash(d["collection"], d["file_path"]) == ""  # re-indexed next scan
             [hit] = db.search(d["collection"], d["vec"], limit=1)
             assert (hit["id"], hit["score"]) == (d["id"], pytest.approx(1.0))
         assert {c["id"]: c["doc_count"] for c in db.list_collections()} == {"vault": 2, "skills": 1}
     finally:
         db.close()
-    assert user_version(legacy) == 1
+    assert user_version(legacy) == SCHEMA_VERSION
 
 
 def test_migrated_database_accepts_a_shared_id(legacy):
@@ -175,7 +175,7 @@ def test_failed_migration_rolls_back_to_the_legacy_database(legacy, monkeypatch)
     db = VectorDB(str(legacy))
     db.init_schema()
     db.close()
-    assert user_version(legacy) == 1
+    assert user_version(legacy) == SCHEMA_VERSION
 
 
 def test_a_document_without_a_vector_aborts_the_migration(tmp_path):
@@ -203,7 +203,7 @@ def test_migration_runs_once(legacy):
     db.close()
 
     assert not bak.exists()
-    assert user_version(legacy) == 1
+    assert user_version(legacy) == SCHEMA_VERSION
     assert doc_count(legacy) == len(DOCS)
 
 

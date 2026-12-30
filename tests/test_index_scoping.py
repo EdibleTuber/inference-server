@@ -16,6 +16,7 @@ import pytest
 
 from manager.collections import index_collection
 from manager.vectordb import VectorDB
+from tests.fake_embeddings import route_to_embed_text
 
 
 @pytest.fixture
@@ -29,7 +30,7 @@ def db(tmp_path):
 def _embeddings():
     e = AsyncMock()
     e.embed_text = AsyncMock(return_value=[0.0] * 768)
-    return e
+    return route_to_embed_text(e)
 
 
 def _index_columns(db) -> list[list[str]]:

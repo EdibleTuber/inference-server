@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.fake_embeddings import route_to_embed_text
 
 from manager.collections import make_doc_id
 from manager.vectordb import VectorDB
@@ -36,7 +37,7 @@ def _gated_embeddings(gate: threading.Event, cap: float):
     instance.embed_text = AsyncMock(side_effect=embed)
     instance.embed_batch = AsyncMock(return_value=[[0.1] * 768])
     instance.close = AsyncMock()
-    return instance
+    return route_to_embed_text(instance)
 
 
 def _seed_orphan(db_path: str, skills_dir: str) -> None:
@@ -74,7 +75,7 @@ def _failing_embeddings():
     instance.embed_text = AsyncMock(side_effect=RuntimeError("embeddings server down"))
     instance.embed_batch = AsyncMock(side_effect=RuntimeError("embeddings server down"))
     instance.close = AsyncMock()
-    return instance
+    return route_to_embed_text(instance)
 
 
 def _start(config, gate: threading.Event, cap: float = 3.0, embeddings=None):
@@ -242,3 +243,30 @@ def test_a_failed_startup_index_job_prunes_nothing(
     assert "notes" in ids
     assert _app_records(caplog, logging.WARNING, "skills"), \
         "the skipped prune should log a WARNING naming the failed collection"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scan_errors, pruned", [(1, False), (0, True)])
+async def test_a_follow_up_job_does_not_hide_a_failed_scan(tmp_path, scan_errors, pruned):
+    """Prune is judged on the full scan, not on a small job queued behind it."""
+    from types import SimpleNamespace
+    from manager.reindex_jobs import ReindexRegistry
+    from manager.retrieval import _prune_orphaned_collections
+
+    db = VectorDB(str(tmp_path / "p.db"))
+    db.init_schema()
+    db.upsert_collection("vault", "/v", "markdown")
+    db.upsert_collection("orphan", "/o", "markdown")
+
+    async def indexer(paths):
+        await asyncio.sleep(0)
+        return {"errors": scan_errors if paths is None else 0}
+
+    registry = ReindexRegistry()
+    await registry.start("vault", indexer, paths=None)
+    await registry.start("vault", indexer, paths=["/v/new.md"])
+    await _prune_orphaned_collections(
+        SimpleNamespace(db=db, reindex_registry=registry), {"vault"})
+    ids = [c["id"] for c in db.list_collections()]
+    db.close()
+    assert ("orphan" not in ids) is pruned

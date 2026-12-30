@@ -62,6 +62,9 @@ class ReindexRegistry:
         self._current: dict[str, str] = {}  # collection_id -> job_id of running job
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task] = set()
+        # collection_id -> the job to run when the current one ends
+        self._queued: dict[str, tuple[ReindexJob, Any]] = {}
+        self._last_full: dict[str, str] = {}  # collection_id -> job_id
 
     def get(self, job_id: str) -> Optional[ReindexJob]:
         return self._jobs.get(job_id)
@@ -72,6 +75,10 @@ class ReindexRegistry:
         if job_id is None:
             return None
         return self._jobs.get(job_id)
+
+    def get_last_full(self, collection_id: str) -> Optional[ReindexJob]:
+        """Return the most recently started full scan of a collection."""
+        return self._jobs.get(self._last_full.get(collection_id, ""))
 
     def _lock_for(self, collection_id: str) -> asyncio.Lock:
         lock = self._locks.get(collection_id)
@@ -88,9 +95,10 @@ class ReindexRegistry:
     ) -> ReindexJob:
         """Start a reindex job for a collection.
 
-        If a job is already running for this collection, return it and do
-        NOT kick off a new one. The caller polls via get() to observe
-        completion.
+        One job per collection runs at a time. If one is running, it may be
+        past the files this request is about, so the request is queued as a
+        single follow-up job and that job is returned. Later requests join it.
+        The caller polls via get() to observe completion.
 
         `indexer` must be an async callable accepting the `paths` argument
         and returning a stats dict with keys new/updated/removed/unchanged.
@@ -101,27 +109,42 @@ class ReindexRegistry:
             if existing_id is not None:
                 existing = self._jobs.get(existing_id)
                 if existing is not None and existing.status in ("queued", "running"):
+                    waiting = self._queued.get(collection_id)
+                    if waiting is None:
+                        job = self._new_job(collection_id, paths)
+                    else:
+                        job = waiting[0]
+                        if paths is None or job.paths is None:
+                            job.paths = None
+                        else:
+                            job.paths = list(dict.fromkeys(job.paths + list(paths)))
+                    self._queued[collection_id] = (job, indexer)
                     logger.info(
-                        "reindex already running for %s (job=%s), returning existing",
-                        collection_id, existing_id,
+                        "reindex running for %s (job=%s), queued job=%s",
+                        collection_id, existing_id, job.job_id,
                     )
-                    return existing
+                    return job
 
-            job_id = str(uuid.uuid4())
-            job = ReindexJob(
-                job_id=job_id,
-                collection_id=collection_id,
-                paths=list(paths) if paths is not None else None,
-            )
-            self._jobs[job_id] = job
-            self._current[collection_id] = job_id
+            job = self._new_job(collection_id, paths)
+            self._spawn(job, indexer)
+        return job
 
-        # Spawn without holding the lock — the worker updates state via its own
-        # handle and swaps status atomically.
+    def _new_job(self, collection_id: str, paths: Optional[list[str]]) -> ReindexJob:
+        job = ReindexJob(
+            job_id=str(uuid.uuid4()),
+            collection_id=collection_id,
+            paths=list(paths) if paths is not None else None,
+        )
+        self._jobs[job.job_id] = job
+        return job
+
+    def _spawn(self, job: ReindexJob, indexer) -> None:
+        self._current[job.collection_id] = job.job_id
+        if job.paths is None:
+            self._last_full[job.collection_id] = job.job_id
         task = asyncio.create_task(self._run_job(job, indexer))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return job
 
     async def wait_idle(self) -> None:
         """Return once no job task is running, including jobs started
@@ -130,7 +153,10 @@ class ReindexRegistry:
             await asyncio.sleep(0.01)
 
     async def shutdown(self) -> None:
-        """Cancel every running job and wait for all of them."""
+        """Cancel every running and queued job and wait for all of them."""
+        for job, _ in self._queued.values():
+            job.status, job.error, job.finished_at = "error", "cancelled", _utcnow()
+        self._queued.clear()
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
@@ -161,3 +187,7 @@ class ReindexRegistry:
             job.error = f"{type(exc).__name__}: {exc}"
         finally:
             job.finished_at = _utcnow()
+            # Spawned before this task ends, so wait_idle never sees a gap.
+            queued = self._queued.pop(job.collection_id, None)
+            if queued is not None:
+                self._spawn(*queued)

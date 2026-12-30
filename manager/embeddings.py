@@ -39,6 +39,17 @@ class EmbeddingsClient:
         data = response.json()["data"]
         return [item["embedding"] for item in data]
 
+    # nomic-embed-text needs to be told which side of a search a text is on:
+    # https://huggingface.co/nomic-ai/nomic-embed-text-v1.5
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """Embed passages that searches will look for."""
+        return await self.embed_batch([f"search_document: {t}" for t in texts])
+
+    async def embed_query(self, text: str) -> list[float]:
+        """Embed a search over text embedded with embed_documents."""
+        return await self.embed_text(f"search_query: {text}")
+
     async def close(self):
         """Close the underlying HTTP client."""
         await self._client.aclose()

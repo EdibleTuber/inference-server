@@ -41,6 +41,7 @@ def _collection_indexer(server, entry: dict):
             db=server.db,
             embeddings=server.embeddings_client,
             paths=paths,
+            include=entry.get("include"),
         )
 
     return indexer
@@ -61,7 +62,8 @@ async def _prune_orphaned_collections(server, keep: set[str]) -> None:
     try:
         failed = []
         for cid in keep:
-            job = server.reindex_registry.get_current(cid)
+            # Not get_current: a small follow-up job may have run since.
+            job = server.reindex_registry.get_last_full(cid)
             if (
                 job is None
                 or job.status != "done"
@@ -123,6 +125,7 @@ async def start_retrieval(server: "ServerState", config: ManagerConfig) -> async
                     # finishes.
                     server.db.upsert_collection(
                         entry["id"], entry["source_dir"], entry["doc_type"],
+                        entry.get("include"),
                     )
                     await server.reindex_registry.start(
                         collection_id=entry["id"],
@@ -190,7 +193,7 @@ def make_router(server: "ServerState") -> APIRouter:
 
     @router.post("/collections/{collection_id}/search")
     async def search_collection(collection_id: str, request: Request):
-        """Semantic search within a collection."""
+        """Search a collection by meaning and by words; returns passages."""
         if server.db is None or server.embeddings_client is None:
             return JSONResponse(
                 {"error": "Collection retrieval not configured"}, status_code=503
@@ -198,7 +201,8 @@ def make_router(server: "ServerState") -> APIRouter:
 
         # Verify collection exists
         all_collections = server.db.list_collections()
-        if not any(c["id"] == collection_id for c in all_collections):
+        entry = next((c for c in all_collections if c["id"] == collection_id), None)
+        if entry is None:
             return JSONResponse(
                 {"error": f"Collection not found: {collection_id}"}, status_code=404
             )
@@ -216,14 +220,19 @@ def make_router(server: "ServerState") -> APIRouter:
         tags = body.get("tags")
 
         try:
-            query_embedding = await server.embeddings_client.embed_text(query)
+            if entry["doc_type"] == "skill":
+                query_embedding = await server.embeddings_client.embed_text(query)
+                query_text = None
+            else:
+                query_embedding = await server.embeddings_client.embed_query(query)
+                query_text = query
         except Exception as exc:
             logger.exception("Failed to embed query: %s", exc)
             return JSONResponse(
                 {"error": "Failed to generate query embedding"}, status_code=503
             )
 
-        results = server.db.search(collection_id, query_embedding, limit=limit, tags=tags)
+        results = server.db.search(collection_id, query_embedding, limit=limit, tags=tags, query_text=query_text)
 
         # For SKILL documents, attach children (workflows)
         for result in results:

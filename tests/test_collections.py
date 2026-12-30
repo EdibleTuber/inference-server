@@ -1,9 +1,12 @@
 # tests/test_collections.py
 """Tests for the collection indexing pipeline."""
-import pytest
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock
+
+import pytest
+
+from tests.fake_embeddings import route_to_embed_text
 
 
 @pytest.fixture
@@ -158,6 +161,7 @@ async def test_index_collection_with_paths_only_indexes_given_files(notes_dir, t
     db.init_schema()
     embeddings = AsyncMock()
     embeddings.embed_text = AsyncMock(return_value=[0.0] * 768)
+    route_to_embed_text(embeddings)
 
     # First: full scan should index all files (notes_dir fixture pre-creates one file,
     # plus a.md and b.md = 3 total).
@@ -202,6 +206,7 @@ async def test_index_collection_paths_skips_files_outside_source_dir(notes_dir, 
     db.init_schema()
     embeddings = AsyncMock()
     embeddings.embed_text = AsyncMock(return_value=[0.0] * 768)
+    route_to_embed_text(embeddings)
 
     stats = await index_collection(
         collection_id="notes",
@@ -225,6 +230,7 @@ async def test_index_collection_paths_handles_missing_files(notes_dir, tmp_path)
     db.init_schema()
     embeddings = AsyncMock()
     embeddings.embed_text = AsyncMock(return_value=[0.0] * 768)
+    route_to_embed_text(embeddings)
 
     stats = await index_collection(
         collection_id="notes",

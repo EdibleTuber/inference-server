@@ -105,30 +105,74 @@ async def test_registry_start_captures_exception():
 
 
 @pytest.mark.asyncio
-async def test_registry_start_returns_existing_job_when_running():
-    """A second start() for the same collection returns the in-flight job."""
+async def test_requests_made_while_a_job_runs_are_not_lost():
+    """They become one follow-up job covering every path asked for."""
     import asyncio
     from manager.reindex_jobs import ReindexRegistry
 
     gate = asyncio.Event()
+    seen = []
 
-    async def slow_indexer(paths):
+    async def indexer(paths):
+        seen.append(paths)
         await gate.wait()
         return {"new": 0, "updated": 0, "removed": 0, "unchanged": 0}
 
     reg = ReindexRegistry()
-    first = await reg.start("notes", slow_indexer, paths=None)
-    # Second call while first is still running
-    second = await reg.start("notes", slow_indexer, paths=["x.md"])
-    assert second.job_id == first.job_id, "should return in-flight job, not start a new one"
+    first = await reg.start("notes", indexer, paths=["a.md"])
+    await asyncio.sleep(0)
+    second = await reg.start("notes", indexer, paths=["b.md"])
+    third = await reg.start("notes", indexer, paths=["c.md", "b.md"])
+    assert second.job_id != first.job_id and third is second
+    assert second.status == "queued" and seen == [["a.md"]]
 
     gate.set()
-    for _ in range(200):
-        fresh = reg.get(first.job_id)
-        if fresh.status == "done":
-            break
-        await asyncio.sleep(0.01)
-    assert fresh.status == "done"
+    await reg.wait_idle()
+    assert seen == [["a.md"], ["b.md", "c.md"]]
+    assert first.status == second.status == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_queued_full_scan_absorbs_path_requests():
+    import asyncio
+    from manager.reindex_jobs import ReindexRegistry
+
+    gate = asyncio.Event()
+    seen = []
+
+    async def indexer(paths):
+        seen.append(paths)
+        await gate.wait()
+        return {}
+
+    reg = ReindexRegistry()
+    full = await reg.start("notes", indexer, paths=None)
+    assert reg.get_last_full("notes") is full
+    await asyncio.sleep(0)
+    await reg.start("notes", indexer, paths=["b.md"])
+    assert (await reg.start("notes", indexer, paths=None)).paths is None
+    gate.set()
+    await reg.wait_idle()
+    assert seen == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drops_the_queued_job():
+    import asyncio
+    from manager.reindex_jobs import ReindexRegistry
+
+    seen = []
+
+    async def indexer(paths):
+        seen.append(paths)
+        await asyncio.Event().wait()
+
+    reg = ReindexRegistry()
+    await reg.start("notes", indexer, paths=["a.md"])
+    await asyncio.sleep(0)
+    queued = await reg.start("notes", indexer, paths=["b.md"])
+    await asyncio.wait_for(reg.shutdown(), 2)
+    assert queued.error == "cancelled" and seen == [["a.md"]]
 
 
 @pytest.mark.asyncio

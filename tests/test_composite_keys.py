@@ -12,6 +12,7 @@ import pytest
 
 from manager.collections import get_children, index_collection
 from manager.vectordb import VectorDB
+from tests.fake_embeddings import route_to_embed_text
 
 DIM = 768
 
@@ -62,6 +63,7 @@ async def test_reindexing_two_collections_with_a_shared_path_is_a_no_op(tmp_path
         (d / "README.md").write_text(f"# {name}\n\nAbout {name}.\n")
     emb = AsyncMock()
     emb.embed_text = AsyncMock(return_value=unit(0))
+    route_to_embed_text(emb)
     for name in ("a", "b"):
         await index_collection(collection_id=name, source_dir=str(tmp_path / name),
                                doc_type="markdown", db=db, embeddings=emb)
@@ -100,16 +102,15 @@ def test_children_match_the_prefix_literally(db):
 
 def test_a_fresh_database_is_created_at_the_current_schema_version(db):
     from manager.vectordb import SCHEMA_VERSION
-    assert SCHEMA_VERSION == 1
     assert db._conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
 def test_a_newer_schema_version_is_refused(tmp_path):
-    from manager.vectordb import SchemaVersionError
+    from manager.vectordb import SCHEMA_VERSION, SchemaVersionError
     path = str(tmp_path / "future.db")
     first = VectorDB(path)
     first.init_schema()
-    first._conn.execute("PRAGMA user_version = 2")
+    first._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
     first._conn.commit()
     first.close()
 

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from tests.fake_embeddings import route_to_embed_text
 
 from manager.reindex_jobs import ReindexRegistry
 
@@ -32,7 +33,7 @@ def _gated_embeddings(gate: threading.Event, cap: float, record: list):
     instance.embed_text = AsyncMock(side_effect=embed)
     instance.embed_batch = AsyncMock(return_value=[[0.1] * 768])
     instance.close = AsyncMock()
-    return instance
+    return route_to_embed_text(instance)
 
 
 @pytest.fixture
@@ -71,7 +72,7 @@ def test_startup_does_not_wait_for_collection_indexing(gated_app):
     assert done["stats"]["new"] == 2
 
 
-def test_reindex_during_startup_joins_the_startup_job(gated_app):
+def test_reindex_during_startup_runs_after_the_startup_job(gated_app):
     app, gate, _ = gated_app
     with TestClient(app) as client:
         startup_job = client.get("/collections/skills/reindex/status")
@@ -79,9 +80,11 @@ def test_reindex_during_startup_joins_the_startup_job(gated_app):
         post = client.post("/collections/skills/reindex", json={})
         gate.set()
         client.portal.call(app.state.server.reindex_registry.wait_idle)
+        followup = client.get(f"/collections/skills/reindex/{post.json()['job_id']}").json()
 
     assert post.status_code == 202
-    assert post.json()["job_id"] == startup_job.json()["job_id"]
+    assert (post.json()["status"], followup["status"]) == ("queued", "done")
+    assert followup["job_id"] != startup_job.json()["job_id"]
 
 
 def test_shutdown_cancels_a_running_index_job(gated_app):

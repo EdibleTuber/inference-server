@@ -6,6 +6,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
+from tests.fake_embeddings import route_to_embed_text
 from tests.live_ports import LIVE_PORTS, LivePortBlocked
 
 
@@ -280,7 +281,7 @@ def collection_app(collection_config):
         mock_instance.embed_text = AsyncMock(return_value=[0.1] * 768)
         mock_instance.embed_batch = AsyncMock(return_value=[[0.1] * 768])
         mock_instance.close = AsyncMock()
-        MockEmbClient.return_value = mock_instance
+        MockEmbClient.return_value = route_to_embed_text(mock_instance)
 
         from manager.app import create_app
         app = create_app(collection_config)

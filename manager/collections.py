@@ -2,7 +2,7 @@
 """
 Collection indexing pipeline.
 
-Scans configured directories for markdown files, extracts summaries and tags,
+Scans configured directories for markdown files, splits them into passages,
 generates embeddings, and stores documents in the vector database.
 """
 import asyncio
@@ -15,9 +15,14 @@ from pathlib import Path
 import yaml
 
 from manager.embeddings import EmbeddingsClient
+from manager.passages import Passage, embedding_input, split_passages
 from manager.vectordb import VectorDB
 
 logger = logging.getLogger(__name__)
+
+# Passages sent to the embedding server per request, so that a long document
+# is several short requests rather than one that times out.
+EMBED_BATCH = 8
 
 
 def parse_frontmatter(content: str) -> tuple[dict, str]:
@@ -122,7 +127,28 @@ def make_doc_id(file_path: str, source_dir: str) -> str:
     return str(rel.with_suffix(""))
 
 
-def scan_collection(source_dir: str) -> list[dict]:
+def included_dirs(source: Path, include: list[str] | None) -> list[Path]:
+    """The directories a collection covers: include paths, or all of source.
+
+    Raises ValueError for an include that is empty or leaves source. Indexing
+    nothing would delete the whole collection, so a bad list must not run.
+    """
+    if include is None:
+        return [source]
+    if (
+        not isinstance(include, list)
+        or not include
+        or not all(isinstance(i, str) and i for i in include)
+    ):
+        raise ValueError("'include' must be a non-empty list of paths")
+    dirs = [(source / i).resolve() for i in include]
+    for given, full in zip(include, dirs):
+        if not full.is_relative_to(source):
+            raise ValueError(f"'include' path is outside the collection: {given}")
+    return dirs
+
+
+def scan_collection(source_dir: str, include: list[str] | None = None) -> list[dict]:
     """Scan a directory for .md files. Returns list of {file_path, file_hash}."""
     results = []
     source = Path(source_dir).resolve()
@@ -130,7 +156,8 @@ def scan_collection(source_dir: str) -> list[dict]:
         logger.warning("Collection source_dir does not exist: %s", source_dir)
         return results
 
-    for md_file in sorted(source.rglob("*.md")):
+    # A set, because include paths may overlap.
+    for md_file in sorted({f for d in included_dirs(source, include) for f in d.rglob("*.md")}):
         content = md_file.read_bytes()
         file_hash = hashlib.sha256(content).hexdigest()
         results.append({
@@ -151,6 +178,22 @@ def get_children(db: VectorDB, collection: str, skill_doc_id: str) -> list[dict]
     return db.children(collection, skill_doc_id)
 
 
+async def _embed_passages(
+    title: str, content: str, body: str, summary: str, embeddings: EmbeddingsClient,
+) -> list[tuple[Passage, list[float]]]:
+    """Split a document into passages and embed each with its context."""
+    first_line = content[: len(content) - len(body)].count("\n") + 1
+    # A document with no text is still findable by its title.
+    passages = split_passages(body, first_line) or [Passage(summary)]
+    vectors: list[list[float]] = []
+    for i in range(0, len(passages), EMBED_BATCH):
+        batch = passages[i:i + EMBED_BATCH]
+        vectors += await embeddings.embed_documents(
+            [embedding_input(title, p) for p in batch]
+        )
+    return list(zip(passages, vectors, strict=True))
+
+
 async def index_collection(
     collection_id: str,
     source_dir: str,
@@ -158,8 +201,10 @@ async def index_collection(
     db: VectorDB,
     embeddings: EmbeddingsClient,
     paths: list[str] | None = None,
+    include: list[str] | None = None,
 ) -> dict:
-    """Index a collection. When `paths` is provided, only those absolute file paths
+    """Index a collection. When `include` is given, only files under those
+    directories belong to the collection, in either mode below. When `paths` is provided, only those absolute file paths
     under source_dir are considered and stale-deletion is skipped. When `paths` is
     None, behaviour is unchanged: full rglob scan + stale-deletion.
 
@@ -169,10 +214,13 @@ async def index_collection(
     """
     stats = {"new": 0, "updated": 0, "removed": 0, "unchanged": 0, "errors": 0}
 
-    db.upsert_collection(collection_id, source_dir, doc_type)
+    # Checked before anything is written or deleted.
+    covered = included_dirs(Path(source_dir).resolve(), include)
+
+    db.upsert_collection(collection_id, source_dir, doc_type, include)
 
     if paths is None:
-        files = scan_collection(source_dir)
+        files = scan_collection(source_dir, include)
     else:
         # Scoped mode: only process paths under source_dir that exist on disk.
         source = Path(source_dir).resolve()
@@ -185,6 +233,8 @@ async def index_collection(
                 full.relative_to(source)
             except ValueError:
                 continue  # path outside source_dir
+            if not any(full.is_relative_to(d) for d in covered):
+                continue
             content = full.read_bytes()
             files.append({
                 "file_path": str(full),
@@ -227,7 +277,15 @@ async def index_collection(
                 if parts:
                     metadata["category"] = parts[0]
 
-            embedding = await embeddings.embed_text(summary)
+            # A skill is chosen by its description, so that is all it is
+            # searched by. Anything else is searched by its full text.
+            if doc_type == "skill":
+                embedding, passages = await embeddings.embed_text(summary), None
+            else:
+                title = str(frontmatter.get("title") or name)
+                embedding, passages = None, await _embed_passages(
+                    title, content, body, summary, embeddings,
+                )
 
             db.upsert_document(
                 doc_id=doc_id,
@@ -239,6 +297,7 @@ async def index_collection(
                 file_path=file_path,
                 file_hash=file_hash,
                 embedding=embedding,
+                passages=passages,
             )
 
             if is_new:
@@ -265,7 +324,8 @@ async def index_collection(
 def load_collections_config(config_path: str) -> list[dict]:
     """Load collection definitions from JSON config file.
 
-    Returns list of {id, source_dir, doc_type} dicts.
+    Returns list of {id, source_dir, doc_type} dicts. An entry may also have
+    `include`: the only directories under source_dir to index.
     Returns empty list if file doesn't exist.
     """
     path = Path(config_path)

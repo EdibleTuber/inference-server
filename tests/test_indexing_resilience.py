@@ -10,6 +10,7 @@ import pytest
 
 from manager.collections import derive_tags, index_collection
 from manager.vectordb import VectorDB
+from tests.fake_embeddings import route_to_embed_text
 
 
 def _tags(frontmatter: dict) -> set:
@@ -51,7 +52,7 @@ def _embeddings(fail_on: str | None = None):
         return [0.0] * 768
     e = AsyncMock()
     e.embed_text = AsyncMock(side_effect=embed)
-    return e
+    return route_to_embed_text(e)
 
 
 async def _index(source: Path, db, embeddings):

@@ -355,7 +355,10 @@ def _expand(slot: str, model_env_path: Path) -> list[str]:
 
 def _slot_prefix(slot: str) -> list[str]:
     env = parse_env_file((REPO / "config" / SLOT_ENV[slot]).read_text())
-    return ["/opt/llama/bin/llama-server", "--host", env["HOST"], "--port", env["PORT"],
+    # main pins its own build (Muse Glimmer needs it); see the unit's LLAMA_SERVER.
+    binary = {"main": "/opt/llama/llamacpp-b13735/bin/llama-server",
+              "egpu": "/opt/llama/bin/llama-server"}[slot]
+    return [binary, "--host", env["HOST"], "--port", env["PORT"],
             "--device", "CUDA0", "--parallel", "1", "--cache-ram", "40960",
             "--slot-prompt-similarity", "0.5"]
 

@@ -173,7 +173,7 @@ def _run(env, fake, model=NEW, slot="main", *, timeout=5.0, poll=0):
     return onboard_mod.onboard(
         model, slot, client=client, repo_profiles=str(env["repo"]),
         deployed_profiles=str(env["deployed"]), models_dir=str(env["models"]),
-        llama_version=lambda: (11136, "057494f93"), today=lambda: "2026-10-31",
+        llama_version=lambda slot: {"main": (11136, "057494f93"), "egpu": (13151, "f7c9e791e")}[slot], today=lambda: "2026-10-31",
         timeout=timeout, poll=poll)
 
 
@@ -252,7 +252,8 @@ def test_a_non_home_slot_is_verified_under_its_own_section(env):
     fake = FakeManager(_two_slots())
     assert _run(env, fake, slot="egpu") == 0
     assert (env["repo"] / f"{NEW}.toml").read_text() == PROFILE + VERIFIED_BLOCK.replace(
-        "[slots.main.verified]", "[slots.egpu.verified]")
+        "[slots.main.verified]", "[slots.egpu.verified]").replace(
+        "11136", "13151").replace("057494f93", "f7c9e791e")  # egpu's build, not main's
     assert [s["target"] for s in fake.swaps] == ["egpu", "egpu"]
 
 
@@ -473,12 +474,66 @@ def test_the_default_manager_url_comes_from_manager_env(text, url):
 
 
 
-def test_the_llama_version_is_read_from_stderr(monkeypatch):
-    """llama-server prints --version to stderr only (checked on the host,
-    2026-11-01: stdout is empty). _llama_version is main()'s probe."""
+def _fake_host(monkeypatch, tmp_path, *, execstart, environment="", env_files=()):
+    """main()'s probe against a fake host: manager.env, `systemctl show` and
+    the binaries. Each binary reports a different build."""
+    builds = {"/opt/llama/bin/llama-server": (11136, "057494f93"),
+              "/opt/llama/llamacpp-b13151/bin/llama-server": (13151, "f7c9e791e"),
+              "/opt/llama/llamacpp-b13735/bin/llama-server": (13735, "fd36a7700")}
+    manager_env = tmp_path / "manager.env"
+    manager_env.write_text("SLOTS=main,egpu\nSLOT_EGPU_PORT=8084\nSLOT_EGPU_UNIT=custom-egpu.service\n")
+    monkeypatch.setattr(onboard_mod, "MANAGER_ENV", str(manager_env))
+    show = {"ExecStart": execstart, "Environment": environment,
+            "EnvironmentFiles": "".join(f"{p} (ignore_errors=no)\n" for p in env_files)}
+    units = []
+
     def fake_run(cmd, **kwargs):
+        if cmd[0] == "systemctl":
+            units.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, stdout=show[cmd[3]], stderr="")
+        build, commit = builds[cmd[0]]
+        # llama-server prints --version to stderr only (host, 2026-11-01).
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=(
             "0.00.000.533 I srv  llama_server: initializing ...\n"
-            "version: 0.4.1-dev (build 11136, commit 057494f93)\n"))
+            f"version: 0.4.1-dev (build {build}, commit {commit})\n"))
     monkeypatch.setattr(onboard_mod.subprocess, "run", fake_run)
-    assert onboard_mod._llama_version() == (11136, "057494f93")
+    return units
+
+
+SLOT_EXEC = "{ path=/opt/llama/bin/slot-exec ; argv[]=/opt/llama/bin/slot-exec ; ignore_errors=no }\n"
+
+
+def test_a_slot_exec_slot_reports_the_build_its_unit_names(monkeypatch, tmp_path):
+    """main's ExecStart is slot-exec, which execs the unit's LLAMA_SERVER."""
+    units = _fake_host(
+        monkeypatch, tmp_path, execstart=SLOT_EXEC,
+        environment="DEVICE=CUDA0 LLAMA_SERVER=/opt/llama/llamacpp-b13735/bin/llama-server HOME=/x\n")
+    assert onboard_mod._llama_version("main") == (13735, "fd36a7700")
+    assert set(units) == {"llama-server.service"}
+
+
+def test_an_env_file_overrides_the_units_llama_server(monkeypatch, tmp_path):
+    files = [tmp_path / "main.env", tmp_path / "static.env"]
+    files[0].write_text("LLAMA_SERVER=/opt/llama/bin/llama-server\n")
+    files[1].write_text("# c\nLLAMA_SERVER=/opt/llama/llamacpp-b13151/bin/llama-server\n")
+    _fake_host(monkeypatch, tmp_path, execstart=SLOT_EXEC, env_files=files,
+               environment="LLAMA_SERVER=/opt/llama/llamacpp-b13735/bin/llama-server\n")
+    assert onboard_mod._llama_version("main") == (13151, "f7c9e791e")
+
+
+def test_a_direct_slot_reports_the_build_its_execstart_runs(monkeypatch, tmp_path):
+    units = _fake_host(monkeypatch, tmp_path, execstart=(
+        "{ path=/opt/llama/llamacpp-b13151/bin/llama-server ; argv[]=x ; ignore_errors=no }\n"))
+    assert onboard_mod._llama_version("egpu") == (13151, "f7c9e791e")
+    assert set(units) == {"custom-egpu.service"}
+
+
+@pytest.mark.parametrize("slot,execstart", [
+    ("main", ""),          # an unknown unit prints nothing
+    ("main", SLOT_EXEC),   # slot-exec with no LLAMA_SERVER anywhere
+    ("nope", SLOT_EXEC),   # not one of manager.env's slots
+])
+def test_an_unresolved_binary_is_an_error_not_a_default(monkeypatch, tmp_path, slot, execstart):
+    _fake_host(monkeypatch, tmp_path, execstart=execstart)
+    with pytest.raises(ValueError):
+        onboard_mod._llama_version(slot)

@@ -94,6 +94,17 @@ EXPECTED = {
                     "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
         "flags": COMMON + " -ub 1024 -fa on",
     },
+    "Muse-Glimmer-1.5-30B-UD-Q4_K_XL": {
+        "home": "main",
+        "ctx": 262144,
+        # temp / top_p / top_k from the model card; min_p is llama.cpp's default.
+        "sampling": "--temp 1.0 --top-k 64 --top-p 0.95 --min-p 0.05 "
+                    "--presence-penalty 0.0 --frequency-penalty 0.0 --repeat-penalty 1.0",
+        "flags": COMMON + " -ub 1024 -fa on --reasoning-effort high"
+                 f" --mmproj {MODELS}/Muse-Glimmer-1.5-30B/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"
+                 f" -md {MODELS}/Muse-Glimmer-1.5-30B/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+                 " --spec-type draft-dflash2 --spec-draft-n-max 3 --spec-draft-p-min 0.10",
+    },
 }
 
 

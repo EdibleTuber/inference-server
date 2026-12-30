@@ -40,6 +40,7 @@ import hashlib
 import ipaddress
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -56,6 +57,7 @@ import httpx
 
 from manager.names import same_model
 from manager.profiles import ProfileError, load_profile
+from manager.slot_config import build_slots
 
 class _TokenRequired(Exception):
     """The manager answered 401: it requires a token this run did not send."""
@@ -64,7 +66,8 @@ class _TokenRequired(Exception):
 MANAGER_ENV = "/etc/llama/manager.env"
 DEPLOYED_PROFILES = "/etc/llama/models.d"
 MODELS_DIR = "/opt/llama/models"
-LLAMA_SERVER = "/opt/llama/bin/llama-server"
+# No fixed llama-server path: each slot runs its own build, so the build is
+# read from the binary the slot's unit runs (_slot_binary).
 
 _VERSION_RE = re.compile(r"build (\d+), commit (\w+)")
 
@@ -148,7 +151,7 @@ def onboard(
     repo_profiles: str,
     deployed_profiles: str,
     models_dir: str,
-    llama_version: Callable[[], tuple[int, str]],
+    llama_version: Callable[[str], tuple[int, str]],
     today: Callable[[], str],
     timeout: float = 900,
     poll: float = 2,
@@ -297,7 +300,7 @@ def onboard(
         return 1
 
     try:
-        build, commit = llama_version()
+        build, commit = llama_version(slot)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"could not determine the llama.cpp build: {exc}")
         return 1
@@ -320,9 +323,60 @@ def onboard(
     return 0
 
 
-def _llama_version() -> tuple[int, str]:
+def _env_file(text: str) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith(("#", ";")) and "=" in line:
+            key, _, value = line.partition("=")
+            env[key.strip()] = value.strip().strip("\"'")
+    return env
+
+
+def slot_unit(env_text: str, slot: str) -> str:
+    """The systemd unit of `slot`, resolved from the body of manager.env by
+    the manager's own rules (manager.slot_config.build_slots)."""
+    for s in build_slots(_env_file(env_text).get):
+        if s.name == slot:
+            return s.systemd_unit
+    raise ValueError(f"slot {slot!r} is not in manager.env's SLOTS")
+
+
+def _show(unit: str, prop: str) -> str:
+    return subprocess.run(["systemctl", "show", "-p", prop, "--value", unit],
+                          capture_output=True, text=True, timeout=30, check=True).stdout
+
+
+def _slot_binary(slot: str) -> str:
+    """The llama-server binary that `slot`'s installed unit runs.
+
+    A unit either execs llama-server itself (egpu), or execs slot-exec, which
+    execs $LLAMA_SERVER (main). systemd applies the env files after
+    Environment=, the later file winning, so read them in that order.
+    Anything unresolved is an error, never a default: a guessed binary would
+    record a build the slot did not run.
+    """
+    unit = slot_unit(Path(MANAGER_ENV).read_text(encoding="utf-8"), slot)
+    match = re.search(r"\bpath=(\S+)", _show(unit, "ExecStart"))
+    if match is None:
+        raise ValueError(f"{unit} has no ExecStart; is it installed?")
+    binary = match.group(1)
+    if os.path.basename(binary) != "slot-exec":
+        return binary
+    env = _env_file("\n".join(shlex.split(_show(unit, "Environment"))))
+    for path, optional in re.findall(r"^(/.*) \(ignore_errors=(yes|no)\)$",
+                                     _show(unit, "EnvironmentFiles"), re.M):
+        if optional == "yes" and not os.path.exists(path):
+            continue
+        env.update(_env_file(Path(path).read_text(encoding="utf-8")))
+    if not env.get("LLAMA_SERVER"):
+        raise ValueError(f"{unit} runs slot-exec but sets no LLAMA_SERVER")
+    return env["LLAMA_SERVER"]
+
+
+def _llama_version(slot: str) -> tuple[int, str]:
     # --version prints a log line before the version line; search both streams.
-    result = subprocess.run([LLAMA_SERVER, "--version"], capture_output=True,
+    result = subprocess.run([_slot_binary(slot), "--version"], capture_output=True,
                             text=True, timeout=30)
     return parse_llama_version((result.stdout or "") + (result.stderr or ""))
 

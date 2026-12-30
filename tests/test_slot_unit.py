@@ -152,7 +152,7 @@ def test_the_dispatcher_inputs_are_set_before_the_env_files():
     assert [order[i][1] for i in files] == [
         "/var/lib/llama-manager/main.env", "/etc/llama/llama-server.env"]
     defaults = dict(v.split("=", 1) for k, v in order[:files[0]] if k == "Environment")
-    assert defaults["LLAMA_SERVER"] == "/opt/llama/bin/llama-server"
+    assert defaults["LLAMA_SERVER"] == "/opt/llama/llamacpp-b13735/bin/llama-server"
     assert defaults["STRATA_HOME"] == "/opt/strata/current"
     assert defaults["STRATA_CONFIG_DIR"] == "/etc/llama/strata"
     assert defaults["HOME"] == "/var/lib/llama-main", "Strata's state goes to the StateDirectory"

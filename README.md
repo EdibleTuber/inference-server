@@ -519,7 +519,7 @@ The manager answers on every address in `LISTEN_HOSTS` (or `HOST`), port `PORT` 
 | `GET` | `/collections` | Lists registered document collections with document counts. |
 | `POST` | `/collections/{id}/search` | Search a collection. Returns the best passages, each with its document `id`, `heading` and `lines`. |
 | `GET` | `/collections/{id}/docs/{doc_id}` | Full document content by ID. |
-| `POST` | `/collections/{id}/reindex` | Trigger an incremental reindex. Optional body `{"paths": [...]}` limits scope to specific files; omitted or `null` runs a full scan with stale-deletion. Returns 202 with a job id. |
+| `POST` | `/collections/{id}/reindex` | Trigger an incremental reindex. Optional body `{"paths": [...]}` limits indexing to specific files; omitted or `null` runs a full scan. Either way, documents whose file is gone are removed. Returns 202 with a job id. |
 | `GET` | `/collections/{id}/reindex/status` | Current or most recent reindex job for a collection. 404 if none has run. |
 | `GET` | `/collections/{id}/reindex/{job_id}` | State of a specific reindex job (status, stats, error, timestamps). |
 
@@ -616,7 +616,7 @@ curl -s http://127.0.0.1:11434/collections | jq
 curl -s -X POST http://127.0.0.1:11434/collections/vault/reindex \
   -H "Content-Type: application/json" -d '{}' | jq
 
-# Scoped scan (only the listed paths; skips stale-deletion). Useful right after writing
+# Scoped scan (indexes only the listed paths; still removes documents whose file is gone). Useful right after writing
 # specific files. Paths must be absolute and under the collection's source_dir.
 curl -s -X POST http://127.0.0.1:11434/collections/vault/reindex \
   -H "Content-Type: application/json" \

@@ -30,6 +30,8 @@ def test_collection_routes_are_unchanged(collection_config):
     assert routes == [
         ("/collections", ["GET"]),
         ("/collections/{collection_id}/search", ["POST"]),
+        ("/collections/{collection_id}/lookup", ["POST"]),
+        ("/collections/{collection_id}/outline/{doc_id:path}", ["GET"]),
         ("/collections/{collection_id}/docs/{doc_id:path}", ["GET"]),
         ("/collections/{collection_id}/reindex", ["POST"]),
         ("/collections/{collection_id}/reindex/status", ["GET"]),

@@ -521,6 +521,15 @@ class VectorDB:
             "metadata": meta,
         }
 
+    def texts(self, collection: str, word: str = "") -> list[tuple[str, str]]:
+        """(id, content) of the documents that have `word`, ignoring ASCII case."""
+        rows = self._conn.execute(
+            """SELECT id, content FROM documents
+               WHERE collection = ? AND instr(lower(content), lower(?)) ORDER BY id""",
+            (collection, word),
+        ).fetchall()
+        return [(row["id"], row["content"]) for row in rows]
+
     def get_hash(self, collection: str, file_path: str) -> str | None:
         """Get stored hash for a file path within a collection, or None if not indexed."""
         row = self._conn.execute(

@@ -16,8 +16,8 @@ MAX_CHARS = 1600
 OVERLAP_CHARS = 200
 CONTEXT_CHARS = 240
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
-_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,7 @@ def split_passages(body: str, first_line: int = 1) -> list[Passage]:
     number = first_line - 1
     for number, line in enumerate(body.split("\n"), first_line):
         line = line.rstrip("\r")
-        mark = _FENCE.match(line)
+        mark = FENCE.match(line)
         if fence:
             para.append(line)
             if (
@@ -91,7 +91,7 @@ def split_passages(body: str, first_line: int = 1) -> list[Passage]:
             end_block(number - 1)
             fence, para, para_start = mark.group(1), [line], number
             continue
-        heading = _HEADING.match(line)
+        heading = HEADING.match(line)
         if heading:
             end_block(number - 1)
             level = len(heading.group(1))

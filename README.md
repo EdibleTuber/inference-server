@@ -540,6 +540,8 @@ The manager answers on every address in `LISTEN_HOSTS` (or `HOST`), port `PORT` 
 | `GET` | `/health` | Returns `{"status": "ok"}` with HTTP 200. Use for uptime monitors. |
 | `GET` | `/collections` | Lists registered document collections with document counts. |
 | `POST` | `/collections/{id}/search` | Search a collection. Returns the best passages, each with its document `id`, `heading` and `lines`. |
+| `POST` | `/collections/{id}/lookup` | Find an exact name, such as an API call. Body `{"name": "...", "limit": 5}`. Returns places in four groups: `changed`, `documented`, `used` (in code) and `mentioned`, each with document `id`, `heading` and `line`. |
+| `GET` | `/collections/{id}/outline/{doc_id}` | A document's headings, each with the `lines` of its section. |
 | `GET` | `/collections/{id}/docs/{doc_id}` | Full document content by ID. |
 | `POST` | `/collections/{id}/reindex` | Trigger an incremental reindex. Optional body `{"paths": [...]}` limits indexing to specific files; omitted or `null` runs a full scan. Either way, documents whose file is gone are removed. Returns 202 with a job id. |
 | `GET` | `/collections/{id}/reindex/status` | Current or most recent reindex job for a collection. 404 if none has run. |

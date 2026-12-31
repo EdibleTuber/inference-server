@@ -1,6 +1,8 @@
 # Inference Server
 
-A native llama.cpp inference server that fronts several llama-server backends ("slots") behind one endpoint. It speaks both the OpenAI API and the Anthropic Messages API, routes each request to the slot that has the requested model loaded, swaps models on demand via `POST /swap`, and queues requests FIFO per slot. Runs on Ubuntu Server.
+An inference server that fronts several model backends ("slots") behind one endpoint. A slot runs llama.cpp or, where its model's profile asks for it, [Strata](docs/superpowers/specs/2026-12-13-strata-engine-slot-design.md). It also indexes document collections and searches them for the agents that use it. It speaks both the OpenAI API and the Anthropic Messages API, routes each request to the slot that has the requested model loaded, swaps models on demand via `POST /swap`, and queues requests FIFO per slot. Runs on Ubuntu Server.
+
+**To ship a change to the running server, see [docs/deploying.md](docs/deploying.md).**
 
 ---
 
@@ -76,6 +78,7 @@ This script creates:
 - `/etc/llama/` (config files)
 - A narrow sudoers entry so `_llama-mgr` can restart `llama-server.service` and `llama-server-egpu.service`
 - The `llama-server`, `llama-manager` and `llama-embeddings` unit files (installed, not enabled — step 6 starts them)
+- `/etc/systemd/system/llama-server.service.d/host.conf.new`: fill in the GPU's device and NUMA node, then rename it to `host.conf`. Without it the main slot cannot open its card.
 
 `setup.sh` covers the `main` slot only, but writes the sudoers entries for both `llama-server.service` and `llama-server-egpu.service`. The `egpu` slot's unit and env file are installed by hand — see [Adding the egpu slot](#adding-the-egpu-slot). The template `config/manager.env` lists both in `SLOTS`; drop `egpu` if you have not installed it, or the manager reports it as permanently unhealthy.
 
@@ -85,6 +88,8 @@ This script creates:
 sudo cp /path/to/llama-server /opt/llama/bin/llama-server
 sudo chmod +x /opt/llama/bin/llama-server
 ```
+
+The embedding service runs this binary. The `main` slot runs the build that `LLAMA_SERVER` names in `systemd/llama-server.service`; to use another, set `LLAMA_SERVER` in `/etc/llama/llama-server.env`.
 
 **3. Deploy the model manager:**
 
@@ -101,8 +106,10 @@ drift without privilege, so you can see what would change before changing it:
 ```bash
 ./scripts/deploy-manager.sh --check     # read-only, no sudo
 sudo ./scripts/deploy-manager.sh        # install, stamp, restart, verify
-cat /opt/llama/manager/DEPLOYED_FROM    # which commit is actually running
+cat /opt/llama/manager/DEPLOYED_FROM    # which commit is installed
 ```
+
+[docs/deploying.md](docs/deploying.md) has the full procedure: updating the checkout, what the script leaves to you, and how to go back.
 
 > **Do not use `cp -r manager/ /opt/llama/manager/`.** This README said that for
 > a long time, and it is correct exactly once — against a target that does not
@@ -362,9 +369,9 @@ The file keeps its upstream name, and that stem is the model name clients use. R
 
 1. Download the GGUF (above); its stem becomes the model name.
 2. Add `config/models/<stem>.toml` — copy an existing profile and change the values. The shipped profiles' comments record what each key means and how the value was measured.
-3. Commit and deploy: `scripts/deploy-manager.sh` validates every profile and refuses to ship one that fails (exit 5).
-4. Restart the manager, which reads the profiles at startup. The model is now known but verified on no slot, so `POST /swap` refuses it until step 5.
-5. Verify it with `scripts/onboard.py <model> --slot <slot>`: a trial load on that slot, a test chat, a swap back to the previous model, and — only if the trial's own `last_swap` entry says `ok` — a `[slots.<slot>.verified]` block appended to the profile. Each swap decides itself from the `last_swap` entry carrying the request id its `POST /swap` sent, so an entry with any other outcome fails the onboarding at once — including `fell_back`, where the slot ends healthy on the previous model and the old health-based check would have read it as a pass. Commit the block and deploy again; afterwards `/swap` accepts the pair without a trial.
+3. Commit and deploy: `scripts/deploy-manager.sh` validates every profile and refuses to ship one that fails (exit 5). It also restarts the manager, which reads the profiles at startup.
+4. The model is now known but verified on no slot, so `POST /swap` refuses it until step 5.
+5. Verify it with `scripts/onboard.py <model> --slot <slot>`: a trial load on that slot, a test chat, a swap back to the previous model, and — only if the trial's own `last_swap` entry says `ok` — a `[slots.<slot>.verified]` block appended to the profile. Each swap decides itself from the `last_swap` entry carrying the request id its `POST /swap` sent, so an entry with any other outcome fails the onboarding at once — including `fell_back`, where the slot ends healthy on the previous model and the old health-based check would have read it as a pass. Commit the block and deploy again; afterwards `/swap` accepts the pair without a trial. `onboard.py` verifies llama.cpp profiles only; for a Strata profile, see below.
 
 ### List available models
 
@@ -445,6 +452,20 @@ llama_cpp_commit = "057494f93"
 
 Every key of `[slots.<slot>]` renders into the `MODEL_ARGS` line of the generated file, so a flag the profile does not mention is absent — never inherited from the previous model. A `flags` item may not repeat a flag the slot or the renderer sets itself (device, context, GPU layers, sampling), and an optional `[slots.<slot>.env]` table may not name `HOST`, `PORT`, `DEVICE`, `CUDA_VISIBLE_DEVICES`, `MODEL_ARGS` or any `LLAMA_ARG_*` variable. The shipped profiles under `config/models/` are worked examples — their comments record how each value was measured.
 
+#### Strata profiles (`config/strata/`)
+
+A profile with `engine = "strata"` runs on Strata instead of llama.cpp. Its slot section names a run config, which holds the context size, sampling and paths:
+
+```toml
+home = "main"
+engine = "strata"                # default when absent: "llama"
+
+[slots.main]
+config = "qwen3.8-flash-next-iq3_xxs.json"   # a bare file name in STRATA_CONFIG_DIR
+```
+
+`ctx_size`, `n_gpu_layers`, `flags` and `sampling` are not allowed there. The run config lives in `config/strata/`, is deployed to `/etc/llama/strata/`, and must name the same model as the profile. The `verified` block is written by hand, with `strata_version` and `strata_commit`. How the engine is chosen and installed: [the design](docs/superpowers/specs/2026-12-13-strata-engine-slot-design.md) and `scripts/install-strata.sh`.
+
 ### `/etc/llama/llama-server-egpu.env`
 
 Configuration for the `egpu` slot's llama-server backend (Tesla P40). Same variables and semantics as `/etc/llama/llama-server.env` above, with `PORT=8084` and `CUDA_VISIBLE_DEVICES` set to the P40's UUID. See `config/llama-server-egpu.env` for the device pinning; the model choice and how its `ctx_size` was measured live in the model's profile under `config/models/`.
@@ -461,6 +482,7 @@ Configuration for the model manager proxy service. The **Default** column is wha
 | `LLAMA_SERVER_HOST` / `LLAMA_SERVER_PORT` / `LLAMA_SERVER_ENV` / `LLAMA_SERVER_UNIT` | `127.0.0.1` / `8081` / `/etc/llama/llama-server.env` / `llama-server.service` | The `main` slot's backend address, static env file (the manager never writes it — per-model settings go to the generated model env file) and systemd unit. |
 | `MODELS_DIR` | `/opt/llama/models` | Directory containing GGUF model files. |
 | `PROFILES_DIR` | `/etc/llama/models.d` | Directory holding the per-model TOML profiles (the roster). `setup.sh` and `deploy-manager.sh` install `config/models/*.toml` here. |
+| `STRATA_CONFIG_DIR` | `/etc/llama/strata` | Directory holding the Strata run configs that Strata profiles name. |
 | `MODEL_ENV_DIR` | `/var/lib/llama-manager` | Directory holding the generated per-slot model env files (`<slot>.env`), rewritten by the manager on every swap and loaded by the slot's unit before its static env file. Owned by `_llama-mgr`. |
 | `QUEUE_LIMIT` | `20` | Maximum requests held in the `main` slot's FIFO queue (template: `50`). Requests beyond this get a 503. |
 | `SWAP_TIMEOUT` | `120` | Upper bound, in seconds, on waiting for a slot to become healthy after a swap (template: `600`). Health is polled, so a generous value costs nothing on a good load. Exceeding it fails the swap and takes the failure tail described in "Switch to a different model". The supervisor uses the same value as its loading grace, in which a 503 is loading, not failed; the supervisor paragraph below gives the details. |
@@ -546,9 +568,10 @@ If you prefer not to wait, poll `/status` before sending requests and check the 
 
 ## Collection-Based Document Retrieval
 
-The manager includes a vector search system for retrieving documents (skills, notes, etc.)
-by semantic similarity. Documents are embedded using a dedicated CPU-only llama.cpp instance
-running nomic-embed-text.
+The manager indexes folders of markdown files and searches them, so agents can look
+things up in their notes and skills. Text is embedded by a dedicated CPU-only
+llama.cpp instance running nomic-embed-text. The index is a copy: the files stay the
+original, and deleting the database only costs a full reindex.
 
 ### Setup
 
@@ -570,16 +593,17 @@ sudo systemctl enable --now llama-embeddings
 
 ```json
 [
-  { "id": "skills", "source_dir": "/home/edible/.pi/skills", "doc_type": "skill" },
-  { "id": "notes", "source_dir": "/home/edible/vault", "doc_type": "markdown",
-    "include": ["articles", "sources"] }
+  { "id": "skills", "source_dir": "/path/to/skills", "doc_type": "skill" },
+  { "id": "vault", "source_dir": "/path/to/vault", "doc_type": "markdown",
+    "include": ["articles", "sources", "notes"] }
 ]
 ```
 
-`include` is optional: it limits the collection to those directories under
-`source_dir`. A `skill` collection is searched by each file's description. Any
-other type is split into passages and searched over its whole text, by meaning
-and by exact words.
+Every `*.md` file under `source_dir` is indexed, in subfolders too. `include` is
+optional and limits the collection to those directories under `source_dir`.
+
+A `skill` collection is searched by each file's description. Any other type is
+split into passages and searched over its whole text, by meaning and by exact words.
 
 4. **Add env vars** to `/etc/llama/manager.env`:
 
@@ -594,30 +618,43 @@ SKILLS_DB_PATH=/opt/llama/data/skills.db
 
 ### API
 
-**Search documents (two-step retrieval):**
+**Search, then open a document:**
 
 ```bash
-# Step 1: Search for relevant skills
-curl -s http://127.0.0.1:11434/collections/skills/search \
+# Step 1: find the best passages
+curl -s http://127.0.0.1:11434/collections/vault/search \
   -H "Content-Type: application/json" \
-  -d '{"query": "network reconnaissance", "limit": 3}' | jq
+  -d '{"query": "how do I rotate the token", "limit": 3}' | jq
 
-# Step 2: Get full document content
-curl -s http://127.0.0.1:11434/collections/skills/docs/Security/Recon/Workflows/PassiveRecon | jq
+# Step 2: get a whole document, by the id of a result
+curl -s http://127.0.0.1:11434/collections/vault/docs/notes/tokens | jq
 
 # List collections
 curl -s http://127.0.0.1:11434/collections | jq
 ```
 
+`query` is required. `limit` defaults to 5, and `tags` (a list) keeps only documents with at least one of those tags. The answer is `{"results": [...]}`, best first:
+
+| Field | Meaning |
+|---|---|
+| `id` | The document: its path under `source_dir`, without `.md` |
+| `name`, `summary`, `tags`, `collection` | About the document |
+| `passage` | The text that matched |
+| `heading` | The headings above the passage, outermost first |
+| `lines` | First and last line of the passage in the file, or `null` if it maps to no lines |
+| `score` | Similarity in meaning to the query. Matches by exact words also count towards the order, so the scores need not descend. |
+
+One document gives at most two results. In a `skill` collection, a result for a `SKILL.md` also has `children`, its workflows.
+
 **Trigger a reindex without restarting the server:**
 
 ```bash
-# Full scan (rescans every file in source_dir; deletes rows for files no longer on disk)
+# Full scan (checks every file; removes documents whose file is gone)
 curl -s -X POST http://127.0.0.1:11434/collections/vault/reindex \
   -H "Content-Type: application/json" -d '{}' | jq
 
-# Scoped scan (indexes only the listed paths; still removes documents whose file is gone). Useful right after writing
-# specific files. Paths must be absolute and under the collection's source_dir.
+# Scoped scan (indexes only the listed paths; still removes documents whose file is
+# gone, listed or not). Useful right after writing or moving specific files. Paths must be absolute and under the collection's source_dir.
 curl -s -X POST http://127.0.0.1:11434/collections/vault/reindex \
   -H "Content-Type: application/json" \
   -d '{"paths": ["/path/to/source_dir/Some/Article.md"]}' | jq
@@ -627,6 +664,8 @@ curl -s http://127.0.0.1:11434/collections/vault/reindex/status | jq
 curl -s http://127.0.0.1:11434/collections/vault/reindex/<job_id> | jq
 ```
 
+If the collection's folder is missing, for example because its disk is not mounted, nothing is removed and the manager logs a warning.
+
 A POST made while a job is running for that collection is queued as one follow-up job, and later POSTs join it. Jobs are in-memory only and wiped on server restart (which already triggers a full reindex).
 
 ### Architecture
@@ -634,8 +673,9 @@ A POST made while a job is running for that collection is queued as one follow-u
 ```
 Manager (:11434)
 ├── /v1/chat/completions → llama-server (:8081, GPU)
-├── /collections/*/search → query vector from llama-embeddings (:8082, CPU) → SQLite-vec (in-process)
-└── /collections/*/docs/* → SQLite-vec (in-process)
+├── /collections/*/search → query vector from llama-embeddings (:8082, CPU)
+│                           → SQLite (in-process): vectors + full text, merged by rank
+└── /collections/*/docs/* → SQLite (in-process)
 ```
 
 Documents are indexed in the background on startup, with SHA-256 hash-based
@@ -712,6 +752,8 @@ sudo systemctl enable llama-server llama-server-egpu llama-embeddings llama-mana
 If a slot's generated model env file is missing on boot, or names a GGUF that is not on disk, that llama-server fails to start. The slot reports `"healthy": false` (with `"loaded_model": null`) in `/status`, and requests for it get 409 until you load a model with `POST /swap`.
 
 ### Adding the egpu slot
+
+> If the unit is already installed, compare before copying: this host's installed copy runs a newer llama.cpp build than the one in the repo. See [docs/deploying.md](docs/deploying.md#what-the-script-does-not-deploy).
 
 `scripts/setup.sh` installs only the `main` slot. For the `egpu` slot (any further slot is the same with its own names), and see the header comment of the unit file for host prerequisites:
 
@@ -800,10 +842,12 @@ If any step shows a service on the wrong card, the fix is in the relevant `/etc/
 ```
 /opt/llama/
   ├── bin/
-  │   └── llama-server              # compiled llama.cpp binary (CUDA + Vulkan)
+  │   ├── llama-server              # compiled llama.cpp binary (CUDA + Vulkan)
+  │   └── slot-exec                 # starts the main slot's engine (from scripts/)
+  ├── llamacpp-*/                   # further llama.cpp builds a slot's unit can name
   ├── models/                       # GGUF storage
   ├── data/
-  │   └── skills.db                 # SQLite-vec database for collections
+  │   └── skills.db                 # the search index for collections
   └── manager/                      # model manager Python app (from manager/)
       ├── venv/                     # isolated virtualenv
       ├── DEPLOYED_FROM             # commit stamp written by scripts/deploy-manager.sh
@@ -811,10 +855,14 @@ If any step shows a service on the wrong card, the fix is in the relevant `/etc/
 
 /etc/llama/
   ├── manager.env                   # runtime config for the model manager
+  ├── manager-token.env             # optional bearer token (0640)
   ├── llama-server.env              # main slot, static config only
   ├── llama-server-egpu.env         # egpu slot, static config only (installed by hand)
   ├── models.d/                     # per-model TOML profiles (roster; from config/models/)
+  ├── strata/                       # Strata run configs (from config/strata/)
   └── collections.json              # collection definitions for document retrieval
+
+/opt/strata/current                 # the installed Strata, if used (scripts/install-strata.sh)
 
 /var/lib/llama-manager/             # generated per-slot model env files (<slot>.env),
                                     # rewritten by the manager on every swap; _llama-mgr, 755
@@ -833,23 +881,35 @@ inference-server/
 ├── README.md                       # this file
 ├── manager/                        # model manager source (deployed to /opt/llama/manager/)
 │   ├── app.py                      # FastAPI app: endpoints, proxying, per-slot queue consumers
+│   ├── serve.py                    # entry point: binds every address in LISTEN_HOSTS
 │   ├── config.py, slot_config.py   # env-var configuration; slot list and per-slot settings
 │   ├── profiles.py                 # profile validation + MODEL_ARGS rendering (also a CLI)
 │   ├── slots.py, routing.py        # per-slot state; model → slot resolution
 │   ├── names.py                    # model-name normalization
 │   ├── queue.py, swap.py           # FIFO queue; model env file write + restart + health poll
+│   ├── supervisor.py, unit_state.py   # per-slot health probes; what systemd says about a unit
+│   ├── request_log.py              # one JSON line per request and per swap
 │   ├── gpu.py                      # GPU info via nvidia-smi
-│   ├── embeddings.py, vectordb.py, collections.py, reindex_jobs.py   # retrieval
+│   ├── retrieval.py                # the /collections routes and background indexing
+│   ├── collections.py, passages.py, embeddings.py   # scan, split into passages, embed
+│   ├── vectordb.py, reindex_jobs.py   # the index and its search; reindex jobs
 │   └── README.md                   # manager component documentation
 ├── systemd/                        # unit files (copied to /etc/systemd/system/)
 ├── config/                         # config templates (copied to /etc/llama/)
-│   └── models/                     # per-model TOML profiles (installed to /etc/llama/models.d/)
+│   ├── models/                     # per-model TOML profiles (installed to /etc/llama/models.d/)
+│   └── strata/                     # Strata run configs (installed to /etc/llama/strata/)
 ├── scripts/
 │   ├── setup.sh                    # first install: users, dirs, permissions, sudoers, main-slot units
 │   ├── deploy-manager.sh           # ship manager code and profiles (--check is read-only)
 │   ├── onboard.py                  # trial-load a model on a slot, then record the pass
-│   └── download-model.sh           # GGUF download helper
-├── docs/superpowers/               # design specs and implementation plans
+│   ├── doctor.sh                   # read-only health check of the host (needs root)
+│   ├── slot-exec                   # the main slot's launcher: llama.cpp or Strata
+│   ├── install-strata.sh           # install a built Strata
+│   ├── download-model.sh           # GGUF download helper
+│   └── ...                         # benchmarks and one-off checks; each header says what it does
+├── docs/
+│   ├── deploying.md                # how to ship a change to the running server
+│   └── superpowers/, audit/, incidents/   # design specs, plans and past findings, as of their dates
 └── tests/                          # manager test suite: pip install -r manager/requirements.txt, then pytest tests/
 ```
 
@@ -857,7 +917,7 @@ inference-server/
 
 ## Security Notes
 
-- **No authentication.** This is intentional for an internal network. Use Tailscale for remote access (encrypted, authenticated at the network layer).
+- **Authentication is optional.** Without a token, anyone who can reach the manager can use it. To require one on every path except `/health`, see [the bearer token](#etcllamamanager-tokenenv-optional-bearer-token). Use Tailscale for remote access (encrypted, authenticated at the network layer).
 - **Every llama-server is localhost-only.** No slot backend is exposed to the network. Only the manager can reach them.
 - **Dedicated system users.** `_llama` and `_llama-mgr` have no shell, no home directory, and minimal permissions. If a service were compromised, access is tightly scoped.
 - **Narrow sudoers.** `_llama-mgr` can only run `systemctl restart` on the slot units. `setup.sh` writes the entries for `llama-server.service` and `llama-server-egpu.service`; each further slot's entry is added by hand (see [Adding the egpu slot](#adding-the-egpu-slot)). Nothing else.

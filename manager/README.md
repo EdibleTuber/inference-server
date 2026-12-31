@@ -1,6 +1,6 @@
 # Model Manager
 
-The model manager is a Python FastAPI application that sits in front of llama-server. It is the only component that clients talk to — llama-server is never exposed directly.
+The model manager is a Python FastAPI application that sits in front of the slots' model servers. It is the only component that clients talk to; no model server is exposed directly. Where this page says llama-server, a slot may be running Strata instead: the manager treats both the same way.
 
 ---
 
@@ -8,7 +8,7 @@ The model manager is a Python FastAPI application that sits in front of llama-se
 
 ### 1. Request proxying
 
-The manager is an OpenAI-compatible HTTP proxy. Clients send standard `POST /v1/chat/completions` requests; the manager forwards them to llama-server on `localhost:8081` and streams the response back. From the client's perspective, the manager looks like any OpenAI-compatible API.
+The manager is an OpenAI-compatible HTTP proxy. Clients send standard `POST /v1/chat/completions` requests; the manager forwards them to the slot that has the model loaded (`localhost:8081` for `main`) and streams the response back. From the client's perspective, the manager looks like any OpenAI-compatible API.
 
 Why proxy instead of clients talking directly to llama-server? The manager needs to intercept each request to check the `model` field against the roster (the profiles in `config/models/`) and the slots' loaded models, refusing with 404 or 409 before anything is forwarded. It also needs to queue requests so llama-server processes them one at a time. A transparent proxy layer makes both of those things possible without requiring any changes to existing clients.
 
@@ -18,11 +18,11 @@ The manager also exposes the Anthropic API — `POST /v1/messages` and `POST /v1
 
 Chat requests never trigger a swap except on a slot that opted into it (`SLOT_<NAME>_AUTO_SWAP=1`): with the setting off — the default — a chat for a model that is loaded on no slot gets **409**, which tells the client to load it. Deliberate swaps happen through `POST /swap`: the manager renders the model's profile (the TOML file under `config/models/`) into the slot's generated model env file, restarts the slot's llama-server via systemd, and waits for it to become healthy. On an auto-swap slot a request for a model loaded nowhere puts that same swap in the slot's queue and queues the request behind it, so the client waits through the load instead of being refused (README's "Auto-swap: a request that swaps its own slot"). A queued swap that records the requests waiting on it is skipped, outcome `skipped`, when the consumer reaches it and all of those clients have gone: nobody pays for a load nobody is waiting for.
 
-`/swap` returns **202** as soon as the swap has started; the work runs in a background task, so no client connection is held open for the duration. The caller polls `GET /status` (the slot's `swapping`, `loaded_model` and `healthy` fields) until the swap lands.
+`/swap` returns **202** as soon as the swap is queued; the slot's queue consumer runs it, so no client connection is held open for the duration. The caller polls `GET /status` (the slot's `swapping`, `loaded_model` and `healthy` fields) until the swap lands.
 
 ### 3. FIFO request queuing
 
-Every incoming request goes into a FIFO queue. A background task processes requests one at a time, forwarding each to llama-server and waiting for the response before taking the next. This ensures:
+Each slot has its own FIFO queue. A background task per slot processes its requests one at a time, forwarding each to llama-server and waiting for the response before taking the next. This ensures:
 
 - llama-server (and the GPU) is never overloaded with concurrent inference
 - Requests are processed in the order they arrived
@@ -35,6 +35,10 @@ The queue has a configurable maximum depth (default: 20). Requests beyond the li
 - `GET /v1/models` lists the onboarded profiles — models with at least one verified (model, slot) pair — in OpenAI-compatible format, with `home_slot`, `verified_slots` and `loaded_on` alongside the standard fields. It does not scan the models directory: a model appears only after `scripts/onboard.py` has verified it on at least one slot, and the profiles are read once at manager startup, so a new or edited profile needs a deploy and a manager restart to show up.
 - `GET /status` returns per-slot health, loaded model, and queue depth, plus a top-level `profile_errors` (profiles that failed validation at startup), GPU VRAM usage and uptime. Useful for health checks and for clients that want to check a slot's state before submitting a long job.
 - `GET /health` returns 200 OK. Use for basic uptime monitoring.
+
+### 5. Document retrieval
+
+The `/collections` routes search folders of markdown files. The manager indexes them in the background at startup and whenever a client asks for a reindex. Setup, API and result fields are in the [main README](../README.md#collection-based-document-retrieval).
 
 ---
 
@@ -73,7 +77,7 @@ Request arrives for model "Qwen3.6-35B-A3B-UD-IQ4_NL_XL" on slot "egpu"
                         │
                         ▼
 5. Poll health endpoint
-   GET http://127.0.0.1:8081/health every 2 seconds, up to 120 seconds
+   GET http://127.0.0.1:8081/health every 2 seconds, up to SWAP_TIMEOUT seconds
    On 200: mark the slot healthy, process queued requests
    On timeout: one fallback swap to the slot's known-good model (the
    model it last served healthily). If that lands, the slot is healthy
@@ -95,28 +99,40 @@ Request arrives for model "Qwen3.6-35B-A3B-UD-IQ4_NL_XL" on slot "egpu"
 
 | File | Purpose |
 |---|---|
-| `app.py` | The FastAPI application. Defines all endpoints, the `ServerState` class (holds a `slots` mapping — one `SlotState` per configured backend, each with its own loaded-model tracking, queue, and swap lock — plus the profile roster loaded at startup and the collection-retrieval state), and the background queue consumer task. This is the entry point and the glue between all other modules. |
+| `app.py` | The FastAPI application. Defines all endpoints, the `ServerState` class (holds a `slots` mapping — one `SlotState` per configured backend, each with its own loaded-model tracking, queue, and swap lock — plus the profile roster loaded at startup and the collection-retrieval state), and the background queue consumer task. This is the glue between all other modules. |
+| `serve.py` | The entry point the systemd unit runs: binds every address in `LISTEN_HOSTS` and serves them from one process. |
 | `config.py` | Typed configuration dataclass (`ManagerConfig`). Reads all settings from environment variables with sensible defaults. The rest of the app imports config values from here rather than reading `os.environ` directly — centralizes all env var names and type conversions in one place. |
 | `profiles.py` | The profile format and roster: `load_profiles` validates the TOML files in the profiles directory (a bad file is reported, never fatal — it lands in `/status`'s `profile_errors`) and `render_model_env` renders one (model, slot) section into the text of the generated model env file. Also a small CLI (`python -m manager.profiles check\|render`) used by `deploy-manager.sh`, `onboard.py` and `doctor.sh`. |
+| `slot_config.py` | Reads `SLOTS` and the per-slot settings. |
+| `slots.py`, `routing.py`, `names.py` | A slot's state and probes; which slot serves a model; matching model names. |
+| `supervisor.py`, `unit_state.py` | Periodic health probes per slot, and what systemd reports about its unit. |
+| `request_log.py` | One JSON line per request and per swap. |
+| `retrieval.py` | The `/collections` routes and the background indexing jobs. |
+| `collections.py` | Finds a collection's files, indexes the changed ones and removes those that are gone. |
+| `passages.py` | Splits a document into passages, each with its headings and line range. |
+| `embeddings.py` | Client for the embedding server. |
+| `vectordb.py` | The index in SQLite, and the search over it: by meaning and by words, merged by rank. |
+| `reindex_jobs.py` | In-memory record of reindex jobs. |
 | `queue.py` | The `RequestQueue` class: an async FIFO queue with a configurable size cap. Raises `QueueFullError` when at capacity (the API layer converts this to a 503 response). |
 | `swap.py` | The `ModelSwapper` class: executes the concrete steps of a model swap on its slot — atomically writing the rendered model env file, running `systemctl restart`, and polling the health endpoint. Isolated here so it can be tested and mocked independently. |
 | `gpu.py` | Queries `nvidia-smi` for GPU name and VRAM usage. Called on every `/status` request since VRAM usage changes as models load. Falls back gracefully if `nvidia-smi` is unavailable (returns `"unknown"` with 0 values), so the manager works normally in development environments without a GPU. |
-| `requirements.txt` | Python dependencies: FastAPI, uvicorn, httpx, pytest, pytest-asyncio. |
+| `requirements.txt` | Python dependencies and their lower bounds. `requirements.lock` pins the exact versions that get deployed. |
 | `__init__.py` | Empty package marker. Makes `manager/` a Python package so imports work as `from manager.config import ManagerConfig`. |
 
 ---
 
 ## Running locally for development
 
-The manager can run on a development machine without llama-server or an NVIDIA GPU. It will start in `error` state (no llama-server to connect to), but all endpoints work and can be tested against.
+The manager can run on a development machine without llama-server or an NVIDIA GPU. Its slots report unhealthy (no llama-server to connect to), but all endpoints work and can be tested against.
 
 ### Setup
 
+From the root of the repository, not from inside `manager/`: some of its files share a name with standard Python modules, and Python would pick up the wrong one.
+
 ```bash
-cd manager
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r manager/requirements.txt
 ```
 
 ### Configure
@@ -130,6 +146,8 @@ export MODELS_DIR=/tmp/models        # create this and put some .gguf files in i
 export PROFILES_DIR=/tmp/models.d    # per-model TOML profiles; copy one from config/models/
 export MODEL_ENV_DIR=/tmp/model-env  # generated per-slot model env files; create this
 export LLAMA_SERVER_ENV=/tmp/llama-server.env  # the slot's static env file; touch it first
+export SKILLS_DB_PATH=/tmp/skills.db  # the search index
+export COLLECTIONS_CONFIG=/tmp/collections.json  # the collections to index; optional
 ```
 
 Or create a `.env` file and source it:
@@ -142,17 +160,19 @@ MODELS_DIR=/tmp/models
 PROFILES_DIR=/tmp/models.d
 MODEL_ENV_DIR=/tmp/model-env
 LLAMA_SERVER_ENV=/tmp/llama-server.env
+SKILLS_DB_PATH=/tmp/skills.db
+COLLECTIONS_CONFIG=/tmp/collections.json
 ```
 
 ```bash
-source dev.env
+set -a; source dev.env; set +a    # set -a passes the values on to the manager
 ```
 
 ### Run
 
 ```bash
-# From inside manager/
-python app.py
+# From the repository root, as the systemd unit does
+python -m manager.serve
 
 # Or with uvicorn directly (auto-reload on file changes, useful during development)
 uvicorn manager.app:create_app --factory --reload --host 127.0.0.1 --port 8080
@@ -185,7 +205,7 @@ Tests live in `../tests/` (the project-level `tests/` directory, not inside `man
 ### Setup
 
 ```bash
-# From the project root (inference_server/)
+# From the project root
 python3 -m venv venv
 source venv/bin/activate
 pip install -r manager/requirements.txt

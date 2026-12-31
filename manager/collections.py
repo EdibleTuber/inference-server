@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -178,6 +179,17 @@ def get_children(db: VectorDB, collection: str, skill_doc_id: str) -> list[dict]
     return db.children(collection, skill_doc_id)
 
 
+def _is_gone(path: str) -> bool:
+    """True only if the file is known not to exist, not if it cannot be read."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 async def _embed_passages(
     title: str, content: str, body: str, summary: str, embeddings: EmbeddingsClient,
 ) -> list[tuple[Passage, list[float]]]:
@@ -204,9 +216,12 @@ async def index_collection(
     include: list[str] | None = None,
 ) -> dict:
     """Index a collection. When `include` is given, only files under those
-    directories belong to the collection, in either mode below. When `paths` is provided, only those absolute file paths
-    under source_dir are considered and stale-deletion is skipped. When `paths` is
-    None, behaviour is unchanged: full rglob scan + stale-deletion.
+    directories belong to the collection, in either mode below.
+
+    With `paths`, only those absolute file paths under source_dir are indexed,
+    and every document whose file no longer exists is removed: a caller that
+    moved a file may name only its new path. Without, all files are scanned and
+    every document not found is removed.
 
     Returns stats dict {new, updated, removed, unchanged, errors}.
     A document that fails to index is counted in `errors`, left out of the
@@ -314,9 +329,16 @@ async def index_collection(
             )
             stats["errors"] += 1
 
-    # Stale-deletion only runs on a full scan, never in scoped mode.
-    if paths is None:
+    if not Path(source_dir).is_dir():
+        # Perhaps an unmounted disk, so not a reason to empty the index.
+        logger.warning("Nothing removed from '%s': %s is missing", collection_id, source_dir)
+    elif paths is None:
         stats["removed"] = db.delete_stale(collection_id, seen_paths)
+    else:
+        stats["removed"] = db.delete_stale(
+            collection_id,
+            {p for p in db.file_paths(collection_id) if not _is_gone(p)},
+        )
 
     return stats
 

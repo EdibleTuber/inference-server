@@ -545,6 +545,13 @@ class VectorDB:
         ).fetchall()
         return [{"id": r["id"], "name": r["name"], "summary": r["summary"]} for r in rows]
 
+    def file_paths(self, collection: str) -> list[str]:
+        """The file of every document in the collection."""
+        rows = self._conn.execute(
+            "SELECT file_path FROM documents WHERE collection = ?", (collection,)
+        ).fetchall()
+        return [row["file_path"] for row in rows]
+
     def delete_stale(self, collection: str, keep_paths: set[str]) -> int:
         """Delete documents whose file_path is not in keep_paths. Returns count removed.
 

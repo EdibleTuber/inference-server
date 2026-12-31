@@ -42,6 +42,11 @@ Group=_llama
 # Embeddings here are batch work (indexing a notes vault), so CPU is the
 # right trade: the VRAM belongs to the resident coding model. Measured with
 # --device none: zero VRAM, /v1/embeddings returns correct 768-dim vectors.
+#
+# --threads 20: the host has 24 physical cores; this leaves a few free. Measured
+# against 4: indexing 3.5x as fast, single queries slightly faster, and the
+# same vectors, so changing it needs no reindex. Cores are only busy while
+# there is text to embed.
 ExecStart=/opt/llama/bin/llama-server \
     --model /opt/llama/models/nomic-embed-text-v1.5.Q8_0.gguf \
     --host 127.0.0.1 \
@@ -50,7 +55,7 @@ ExecStart=/opt/llama/bin/llama-server \
     --ctx-size 2048 \
     --batch-size 2048 \
     --ubatch-size 2048 \
-    --threads 4 \
+    --threads 20 \
     --device none
 
 Restart=on-failure

@@ -2,7 +2,7 @@
 """
 Collection retrieval (Q28: moved out of app.py so a pure move is reviewable).
 
-Holds the six /collections routes (make_router) and the indexing
+Holds the /collections routes (make_router) and the indexing
 orchestration that app.py's lifespan used to own: start_retrieval runs the
 startup block (initialize DB and embeddings client, start the background
 index jobs, launch the orphaned-collection prune task) and stop_retrieval
@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from manager.collections import index_collection, load_collections_config, get_children
 from manager.config import ManagerConfig
 from manager.embeddings import EmbeddingsClient
+from manager.lookup import MAX_NAME, lookup, outline, split_name
 from manager.vectordb import VectorDB
 
 if TYPE_CHECKING:
@@ -166,7 +167,7 @@ async def stop_retrieval(server: "ServerState", prune_task: asyncio.Task | None)
 
 
 def make_router(server: "ServerState") -> APIRouter:
-    """The six /collections routes (moved from app.py, Q28).
+    """The /collections routes (moved from app.py, Q28).
 
     Route order is load-bearing: /reindex/status must be registered before
     /reindex/{job_id}, which tests/test_collection_endpoints.py pins.
@@ -241,6 +242,55 @@ def make_router(server: "ServerState") -> APIRouter:
                 result["children"] = get_children(server.db, collection_id, doc_id)
 
         return {"results": results}
+
+    # ------------------------------------------------------------------
+    # POST /collections/{collection_id}/lookup
+    # ------------------------------------------------------------------
+
+    @router.post("/collections/{collection_id}/lookup")
+    async def lookup_name(collection_id: str, request: Request):
+        """Find an exact name: where it changed, is documented, is used."""
+        if server.db is None:
+            return JSONResponse(
+                {"error": "Collection retrieval not configured"}, status_code=503
+            )
+        if not any(c["id"] == collection_id for c in server.db.list_collections()):
+            return JSONResponse(
+                {"error": f"Collection not found: {collection_id}"}, status_code=404
+            )
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+        name = body.get("name") if isinstance(body, dict) else None
+        if not isinstance(name, str) or len(name) > MAX_NAME or not split_name(name)[1]:
+            return JSONResponse(
+                {"error": f"name is required, at most {MAX_NAME} characters"}, status_code=400
+            )
+        limit = body.get("limit", 5)
+        if type(limit) is not int or not 1 <= limit <= 50:
+            return JSONResponse({"error": "limit must be 1 to 50"}, status_code=400)
+        texts = server.db.texts(collection_id, split_name(name)[1])
+        # In a thread: a common word can be in every document.
+        return await asyncio.to_thread(lookup, name, texts, limit)
+
+    # ------------------------------------------------------------------
+    # GET /collections/{collection_id}/outline/{doc_id:path}
+    # ------------------------------------------------------------------
+
+    @router.get("/collections/{collection_id}/outline/{doc_id:path}")
+    async def get_outline(collection_id: str, doc_id: str):
+        """List a document's headings with the lines of each section."""
+        if server.db is None:
+            return JSONResponse(
+                {"error": "Collection retrieval not configured"}, status_code=503
+            )
+        doc = server.db.get_document(collection_id, doc_id)
+        if doc is None:
+            return JSONResponse(
+                {"error": f"Document not found: {doc_id}"}, status_code=404
+            )
+        return {"id": doc["id"], "name": doc["name"], **outline(doc["content"])}
 
     # ------------------------------------------------------------------
     # GET /collections/{collection_id}/docs/{doc_id:path}
